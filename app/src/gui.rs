@@ -43,6 +43,8 @@ const MENU_WATCH: u32 = 11;
 const MENU_ENABLE: u32 = 14;
 const MENU_DISABLE: u32 = 15;
 const MENU_SERVICES: u32 = 16;
+const MENU_WU_DISABLE: u32 = 17;
+const MENU_WU_ENABLE: u32 = 18;
 
 const WM_USER_LOG: u32 = WM_USER + 100;
 const WM_USER_REFRESH_DONE: u32 = WM_USER + 101;
@@ -1149,6 +1151,53 @@ fn on_enable(hwnd: HWND) {
     });
 }
 
+/// Disable (enable=false) or re-enable (enable=true) Windows Update. TI-escalated,
+/// reversible. Reuses the shared op-done plumbing; no restore point (service Start
+/// types + one policy value, far lighter than the Defender path).
+fn on_windows_update(hwnd: HWND, enable: bool) {
+    let s = lang::get_strings();
+    if !enable {
+        let confirmed = unsafe {
+            MessageBoxW(
+                Some(hwnd),
+                &HSTRING::from(s.confirm_wu_disable),
+                &HSTRING::from(s.confirm_title),
+                MB_YESNO | MB_ICONWARNING,
+            ) == IDYES
+        };
+        if !confirmed {
+            return;
+        }
+    }
+    enable_buttons(hwnd, false);
+    append_log(hwnd, s.log_ti_acquire, LOG_STEP);
+    let hwnd_raw = unsafe { hwnd_to_raw(hwnd) };
+    std::thread::spawn(move || {
+        let hwnd_copy = unsafe { raw_to_hwnd(hwnd_raw) };
+        let result = std::panic::catch_unwind(|| {
+            let _guard = trusted_installer::escalate_to_ti()
+                .map_err(|e| format!("{}{}", s.msg_ti_fail, e))?;
+            if enable {
+                post_log(hwnd_copy, s.log_wu_enable, LOG_STEP);
+                defender::enable_windows_update();
+            } else {
+                post_log(hwnd_copy, s.log_wu_disable, LOG_STEP);
+                defender::disable_windows_update();
+            }
+            Result::<(), String>::Ok(())
+        });
+        let (ok, msg) = match result {
+            Ok(Ok(())) => (
+                true,
+                if enable { s.msg_wu_enable_ok } else { s.msg_wu_disable_ok }.to_string(),
+            ),
+            Ok(Err(e)) => (false, e),
+            Err(_) => (false, s.msg_op_panic.to_string()),
+        };
+        post_op_done(hwnd_copy, &msg, ok);
+    });
+}
+
 fn on_refresh(hwnd: HWND) {
     let hwnd_raw = unsafe { hwnd_to_raw(hwnd) };
     std::thread::spawn(move || {
@@ -1284,6 +1333,9 @@ fn on_more_menu(hwnd: HWND) {
             s.btn_watch_install
         };
         let _ = AppendMenuW(menu, MF_STRING, MENU_WATCH as usize, &HSTRING::from(watch_label));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(menu, MF_STRING, MENU_WU_DISABLE as usize, &HSTRING::from(s.btn_wu_disable));
+        let _ = AppendMenuW(menu, MF_STRING, MENU_WU_ENABLE as usize, &HSTRING::from(s.btn_wu_enable));
 
         let mut wr = RECT::default();
         let _ = GetWindowRect(hwnd, &mut wr);
@@ -1305,6 +1357,8 @@ fn on_more_menu(hwnd: HWND) {
             MENU_REFRESH => on_refresh(hwnd),
             MENU_SERVICES => toggle_services(hwnd),
             MENU_WATCH => on_toggle_watch(hwnd),
+            MENU_WU_DISABLE => on_windows_update(hwnd, false),
+            MENU_WU_ENABLE => on_windows_update(hwnd, true),
             _ => {}
         }
     }

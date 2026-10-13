@@ -666,6 +666,78 @@ pub fn enable_all() {
     remove_ifeo_debugger();
 }
 
+// ────────────── Windows Update ──────────────
+
+/// Reversibly disable Windows Update. WaaSMedicSvc is the "medic" that resurrects
+/// wuauserv, so it must be disabled too, via a registry Start write (ChangeServiceConfig
+/// is access-denied on it even for admins; works under the TI token the caller holds).
+/// Update services. WaaSMedicSvc is the "medic" that resurrects wuauserv; uhssvc is the
+/// Update Health Service. Both need Start forced via registry (ChangeServiceConfig is
+/// access-denied even for admins), which works under the caller's TI token.
+const WU_SERVICES: &[&str] = &["wuauserv", "UsoSvc", "uhssvc", "WaaSMedicSvc", "BITS", "DoSvc"];
+
+/// Scheduled-task folders Windows uses to wake and re-trigger updates.
+const WU_TASK_PATHS: &str =
+    r"'\Microsoft\Windows\UpdateOrchestrator\*','\Microsoft\Windows\WaaSMedic\*','\Microsoft\Windows\WindowsUpdate\*','\Microsoft\Windows\InstallService\*','\Microsoft\Windows\UpdateAssistant\*'";
+
+/// Disable (false) or re-enable (true) all update scheduled tasks. Reversible.
+fn set_update_tasks(enabled: bool) {
+    let verb = if enabled { "Enable-ScheduledTask" } else { "Disable-ScheduledTask" };
+    let script = format!(
+        "Get-ScheduledTask -TaskPath {} -ErrorAction SilentlyContinue | {}",
+        WU_TASK_PATHS, verb
+    );
+    let _ = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+}
+
+/// Neutralize a service's SCM recovery actions so `net stop` isn't auto-restarted.
+/// `reset= 0 actions= ""` means "take no action on failure".
+fn sc_failure_clear(name: &str) {
+    let _ = std::process::Command::new("sc")
+        .args(["failure", name, "reset=", "0", "actions=", ""])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+}
+
+/// Reversibly disable Windows Update.
+pub fn disable_windows_update() {
+    for svc in WU_SERVICES {
+        sc_failure_clear(svc); // kill recovery first, else stop triggers a restart
+        stop_service(svc);
+        set_service_startup(svc, 4);
+        set_driver_startup(svc, 4); // registry Start for the protected ones (WaaSMedic/uhssvc)
+    }
+    // Policy: block automatic updates.
+    reg_set_dword(r"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU", "NoAutoUpdate", 1);
+    reg_set_dword(r"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU", "AUOptions", 1);
+    set_update_tasks(false);
+}
+
+/// Restore Windows Update to Windows defaults.
+pub fn enable_windows_update() {
+    reg_delete_key_value(r"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU", "NoAutoUpdate");
+    reg_delete_key_value(r"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU", "AUOptions");
+    // Default Start types (Win10/11): most Manual; UsoSvc Auto; uhssvc Manual.
+    for (name, start) in &[
+        ("WaaSMedicSvc", 3u32),
+        ("uhssvc", 3u32),
+        ("wuauserv", 3u32),
+        ("UsoSvc", 2u32),
+        ("BITS", 3u32),
+        ("DoSvc", 3u32),
+    ] {
+        // Drop the neutralized recovery config so SCM regenerates its defaults.
+        reg_delete_key_value(&format!(r"SYSTEM\CurrentControlSet\Services\{}", name), "FailureActions");
+        set_service_startup(name, *start);
+        set_driver_startup(name, *start); // also fix the registry Start we wrote on disable
+    }
+    set_update_tasks(true);
+    start_service("wuauserv");
+}
+
 // ────────────── PPL Stripping ──────────────
 
 pub fn strip_service_ppl(name: &str) {
