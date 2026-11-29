@@ -1232,6 +1232,20 @@ fn on_disable(hwnd: HWND) {
     });
 }
 
+/// Start type for one service during enable. The live value is read only
+/// after that service's own backup imported; otherwise it is still Start=4.
+fn startup_for(imported: &[bool], name: &str, default_start: u32) -> u32 {
+    let own = logic::service_backup_slot(name)
+        .and_then(|index| imported.get(index).copied())
+        .unwrap_or(false);
+    let live = if own {
+        defender::read_service_start(name)
+    } else {
+        None
+    };
+    logic::start_to_apply(own, live, default_start)
+}
+
 fn on_enable(hwnd: HWND) {
     if !try_begin_op() {
         return;
@@ -1267,32 +1281,23 @@ fn on_enable(hwnd: HWND) {
 
             // Prefer the user's original config. Built-in defaults run only when
             // that backup is missing, and they must not turn extra features on.
+            // A service whose own key was not imported still gets its default:
+            // disable already wrote Start=4, and that live value is not a backup.
             post_log(hwnd_copy, s.log_restore_backup, LOG_STEP);
             let imported = defender::restore_registry_from_backup();
             let restored = logic::essential_registry_ok(&imported);
             if logic::apply_builtin_enable_defaults(restored) {
                 post_log(hwnd_copy, s.log_write_registry, LOG_STEP);
                 defender::set_registry_enable();
-                for (name, start) in logic::DEFENDER_DRIVER_DEFAULTS {
-                    defender::set_driver_startup(name, start);
-                }
-            } else {
-                for (name, default_start) in logic::DEFENDER_DRIVER_DEFAULTS {
-                    let start =
-                        logic::resolved_start(defender::read_service_start(name), default_start);
-                    defender::set_driver_startup(name, start);
-                }
+            }
+            for (name, default_start) in logic::DEFENDER_DRIVER_DEFAULTS {
+                defender::set_driver_startup(name, startup_for(&imported, name, default_start));
             }
             sleep_ms(150);
 
             post_log(hwnd_copy, s.log_start_services, LOG_STEP);
             for (name, default_start) in logic::DEFENDER_SERVICE_DEFAULTS {
-                let start = if restored {
-                    logic::resolved_start(defender::read_service_start(name), default_start)
-                } else {
-                    default_start
-                };
-                defender::set_service_startup(name, start);
+                defender::set_service_startup(name, startup_for(&imported, name, default_start));
                 defender::start_service(name);
             }
             sleep_ms(150);

@@ -927,34 +927,16 @@ fn backup_dir() -> std::path::PathBuf {
         .join("backup")
 }
 
-/// (filename, registry key) pairs we snapshot before disabling.
-const BACKUP_KEYS: &[(&str, &str)] = &[
-    ("def_local", r"HKLM\SOFTWARE\Microsoft\Windows Defender"),
-    (
-        "def_policy",
-        r"HKLM\SOFTWARE\Policies\Microsoft\Windows Defender",
-    ),
-    (
-        "windefend",
-        r"HKLM\SYSTEM\CurrentControlSet\Services\WinDefend",
-    ),
-    (
-        "wdfilter",
-        r"HKLM\SYSTEM\CurrentControlSet\Services\WdFilter",
-    ),
-    (
-        "wdnisdrv",
-        r"HKLM\SYSTEM\CurrentControlSet\Services\WdNisDrv",
-    ),
-    (
-        "wdnissvc",
-        r"HKLM\SYSTEM\CurrentControlSet\Services\WdNisSvc",
-    ),
-    ("wdboot", r"HKLM\SYSTEM\CurrentControlSet\Services\WdBoot"),
-    (
-        "sechealth",
-        r"HKLM\SYSTEM\CurrentControlSet\Services\SecurityHealthService",
-    ),
+/// Registry paths in [`logic::BACKUP_IDS`] order.
+const BACKUP_PATHS: [&str; logic::BACKUP_IDS.len()] = [
+    r"HKLM\SOFTWARE\Microsoft\Windows Defender",
+    r"HKLM\SOFTWARE\Policies\Microsoft\Windows Defender",
+    r"HKLM\SYSTEM\CurrentControlSet\Services\WinDefend",
+    r"HKLM\SYSTEM\CurrentControlSet\Services\WdFilter",
+    r"HKLM\SYSTEM\CurrentControlSet\Services\WdNisDrv",
+    r"HKLM\SYSTEM\CurrentControlSet\Services\WdNisSvc",
+    r"HKLM\SYSTEM\CurrentControlSet\Services\WdBoot",
+    r"HKLM\SYSTEM\CurrentControlSet\Services\SecurityHealthService",
 ];
 
 /// Export current Defender-related registry to .reg files.
@@ -963,8 +945,9 @@ const BACKUP_KEYS: &[(&str, &str)] = &[
 pub fn backup_registry() -> Vec<bool> {
     let dir = backup_dir();
     let _ = std::fs::create_dir_all(&dir);
-    BACKUP_KEYS
+    logic::BACKUP_IDS
         .iter()
+        .zip(BACKUP_PATHS)
         .map(|(file, key)| {
             let path = dir.join(format!("{}.reg", file));
             std::process::Command::new("reg")
@@ -983,17 +966,17 @@ pub fn backup_registry() -> Vec<bool> {
 #[allow(dead_code)]
 pub fn has_backup() -> bool {
     let dir = backup_dir();
-    BACKUP_KEYS
+    logic::BACKUP_IDS
         .iter()
-        .any(|(f, _)| dir.join(format!("{}.reg", f)).exists())
+        .any(|f| dir.join(format!("{}.reg", f)).exists())
 }
 
-/// Import each backup file. Flags follow `BACKUP_KEYS`; a missing file is false.
+/// Import each backup file. Flags follow [`logic::BACKUP_IDS`]; a missing file is false.
 pub fn restore_registry_from_backup() -> Vec<bool> {
     let dir = backup_dir();
-    BACKUP_KEYS
+    logic::BACKUP_IDS
         .iter()
-        .map(|(file, _key)| {
+        .map(|file| {
             let path = dir.join(format!("{}.reg", file));
             if !path.exists() {
                 return false;
@@ -1086,19 +1069,12 @@ pub fn stop_watchers() {
 }
 
 pub fn is_watch_installed() -> bool {
-    let out = std::process::Command::new("schtasks")
-        .args(["/Query", "/TN", "DefenderControlWatch", "/FO", "CSV"])
+    std::process::Command::new("schtasks")
+        .args(["/Query", "/TN", "DefenderControlWatch"])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
-        .ok()
-        .and_then(|o| {
-            if o.status.success() {
-                String::from_utf8(o.stdout).ok()
-            } else {
-                None
-            }
-        });
-    out.is_some_and(|s| s.contains("DefenderControlWatch"))
+        .map(|out| logic::watch_query_found(out.status.success()))
+        .unwrap_or(false)
 }
 
 // ────────────── Watch Mode (headless, continuous) ──────────────

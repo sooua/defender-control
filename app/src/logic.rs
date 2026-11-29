@@ -61,6 +61,13 @@ pub fn watch_reached(want_installed: bool, queried_installed: bool) -> bool {
     want_installed == queried_installed
 }
 
+/// `schtasks /Query /TN` exits 0 only when that exact task exists.
+/// Its stdout is UTF-16 on a pipe and the OEM code page on a console, so a
+/// UTF-8 parse of the body cannot decide whether the task is installed.
+pub fn watch_query_found(exit_ok: bool) -> bool {
+    exit_ok
+}
+
 /// Overall label. "Protected" is only both real-time and antivirus.
 pub fn overall_status(realtime_on: bool, antivirus_on: bool) -> &'static str {
     if !realtime_on && !antivirus_on {
@@ -101,10 +108,57 @@ pub fn should_capture_backup(realtime_on: bool, antivirus_on: bool) -> bool {
     realtime_on || antivirus_on
 }
 
-/// `flags` follows the backup key order: local Defender, policy, WinDefend.
-/// Policy may be absent. The local Defender key and WinDefend are required.
+/// Backup file order. Paths in `defender.rs` follow this same order.
+/// `wscsvc` is not here: disable sets it to 4, and enable must put back the default.
+pub const BACKUP_IDS: [&str; 8] = [
+    "def_local",
+    "def_policy",
+    "windefend",
+    "wdfilter",
+    "wdnisdrv",
+    "wdnissvc",
+    "wdboot",
+    "sechealth",
+];
+
+/// `flags` follows [`BACKUP_IDS`]. Policy may be absent. The local Defender
+/// key and WinDefend are required.
 pub fn essential_registry_ok(flags: &[bool]) -> bool {
-    flags.len() >= 3 && flags[0] && flags[2]
+    backup_imported(flags, "def_local") && backup_imported(flags, "windefend")
+}
+
+fn backup_imported(flags: &[bool], id: &str) -> bool {
+    BACKUP_IDS
+        .iter()
+        .position(|slot| *slot == id)
+        .and_then(|index| flags.get(index).copied())
+        .unwrap_or(false)
+}
+
+/// Which backup flag belongs to this service or driver. `None` means the
+/// live `Start` value was written by disable and is not a restored setting.
+pub fn service_backup_slot(name: &str) -> Option<usize> {
+    let id = match name {
+        "WinDefend" => "windefend",
+        "WdFilter" => "wdfilter",
+        "WdNisDrv" => "wdnisdrv",
+        "WdNisSvc" => "wdnissvc",
+        "WdBoot" => "wdboot",
+        "SecurityHealthService" => "sechealth",
+        _ => return None,
+    };
+    BACKUP_IDS.iter().position(|slot| *slot == id)
+}
+
+/// Start type to apply on enable. A live value counts only when this
+/// service's own backup was imported. Otherwise disable's `Start=4` would
+/// be written back and the service could not start.
+pub fn start_to_apply(own_backup_imported: bool, live: Option<u32>, default_start: u32) -> u32 {
+    if own_backup_imported {
+        resolved_start(live, default_start)
+    } else {
+        default_start
+    }
 }
 
 /// When the essential backup was imported, do not paint built-in defaults
@@ -334,6 +388,55 @@ mod tests {
         assert!(watch_reached(true, true));
         assert!(!watch_reached(true, false));
         assert!(watch_reached(false, false));
+        assert!(watch_query_found(true));
+        assert!(!watch_query_found(false));
+    }
+
+    #[test]
+    fn enable_uses_defaults_for_services_whose_backup_was_not_imported() {
+        // local + policy + WinDefend imported; drivers, WdNisSvc, and
+        // SecurityHealthService were not. wscsvc is never backed up.
+        let flags = [true, true, true, false, false, false, false, false];
+        assert!(service_backup_slot("wscsvc").is_none());
+        assert_eq!(
+            start_to_apply(false, Some(4), 2),
+            2,
+            "disabled live Start is not the previous setting"
+        );
+        assert_eq!(
+            start_to_apply(
+                service_backup_slot("WdFilter").is_some_and(|i| flags[i]),
+                Some(4),
+                0
+            ),
+            0
+        );
+        assert_eq!(
+            start_to_apply(
+                service_backup_slot("SecurityHealthService").is_some_and(|i| flags[i]),
+                Some(4),
+                2
+            ),
+            2
+        );
+        assert_eq!(
+            start_to_apply(
+                service_backup_slot("WinDefend").is_some_and(|i| flags[i]),
+                Some(3),
+                2
+            ),
+            3
+        );
+        let all = [true; 8];
+        assert_eq!(
+            start_to_apply(
+                service_backup_slot("WdNisDrv").is_some_and(|i| all[i]),
+                Some(4),
+                3
+            ),
+            4,
+            "an imported Start of 4 is the user's previous setting"
+        );
     }
 
     #[test]
