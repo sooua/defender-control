@@ -13,3 +13,6 @@ Thumbs.db
 .DS_Store
 .vscode/
 .idea/
+
+# Local browser tooling
+.playwright-mcp/

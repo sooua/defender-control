@@ -21,3 +21,7 @@ yarn-error.log*
 .DS_Store
 
 .vercel
+.audit/
+test-results/
+playwright-report/
+blob-report/

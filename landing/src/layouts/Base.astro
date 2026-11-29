@@ -22,13 +22,15 @@ const {
     <meta name="theme-color" content="#ffffff" />
     <meta name="generator" content={Astro.generator} />
 
+    <link rel="canonical" href={new URL(Astro.url.pathname, Astro.site)} />
     <meta property="og:title" content="Defender Control" />
     <meta
       property="og:description"
       content="Toggle Windows Defender from a single button. Native Win32, ~300 KB, fully reversible."
     />
     <meta property="og:type" content="website" />
-    <meta property="og:image" content="/assets/screenshot-en.png" />
+    <meta property="og:url" content={new URL(Astro.url.pathname, Astro.site)} />
+    <meta property="og:image" content={new URL('/assets/screenshot-en.png', Astro.site)} />
 
     <link rel="icon" href="/assets/logo.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -84,6 +86,20 @@ const {
         document.querySelectorAll<HTMLElement>('[data-lang-opt]').forEach((o) => {
           o.setAttribute('aria-selected', o.dataset.langOpt === lang ? 'true' : 'false');
         });
+        labelControls();
+      }
+
+      function labelControls() {
+        const lang = isLang(root.dataset.lang) ? root.dataset.lang : 'en';
+        const dict = t[lang];
+        const themeBtn = document.getElementById('themeToggle');
+        if (themeBtn) {
+          themeBtn.setAttribute(
+            'aria-label',
+            root.dataset.theme === 'dark' ? dict.theme_to_light : dict.theme_to_dark,
+          );
+        }
+        document.getElementById('langBtn')?.setAttribute('aria-label', dict.lang_button);
       }
 
       function applyTheme(theme: 'light' | 'dark') {
@@ -93,6 +109,7 @@ const {
         document
           .querySelector('meta[name="theme-color"]')
           ?.setAttribute('content', theme === 'dark' ? '#0a0a0a' : '#ffffff');
+        labelControls();
       }
 
       // Initialise from the dataset the inline head script already set
@@ -104,29 +121,63 @@ const {
         applyTheme(root.dataset.theme === 'dark' ? 'light' : 'dark');
       });
 
-      // Language menu
+      // Language menu. Arrow keys move through the options; Escape returns to the button.
       const menu = document.getElementById('langMenu');
       const langBtn = document.getElementById('langBtn');
-      function closeMenu() {
+      const langList = document.getElementById('langList');
+      const langOptions = () => Array.from(document.querySelectorAll<HTMLButtonElement>('[data-lang-opt]'));
+      function closeMenu(restoreFocus = false) {
         menu?.classList.remove('is-open');
+        langList?.setAttribute('hidden', '');
         langBtn?.setAttribute('aria-expanded', 'false');
+        if (restoreFocus) langBtn?.focus();
+      }
+      function openMenu() {
+        menu?.classList.add('is-open');
+        langList?.removeAttribute('hidden');
+        langBtn?.setAttribute('aria-expanded', 'true');
+        // The list was display:none; flush layout before moving focus into it.
+        langList?.getBoundingClientRect();
+        const options = langOptions();
+        (options.find((o) => o.getAttribute('aria-selected') === 'true') ?? options[0])?.focus();
       }
       langBtn?.addEventListener('click', (e) => {
         e.stopPropagation();
-        const open = menu?.classList.toggle('is-open');
-        langBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+        if (menu?.classList.contains('is-open')) closeMenu();
+        else openMenu();
       });
-      document.querySelectorAll<HTMLElement>('[data-lang-opt]').forEach((o) => {
+      langBtn?.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          e.preventDefault();
+          openMenu();
+        }
+      });
+      document.querySelectorAll<HTMLButtonElement>('[data-lang-opt]').forEach((o) => {
         o.addEventListener('click', () => {
           if (isLang(o.dataset.langOpt)) applyLang(o.dataset.langOpt);
-          closeMenu();
+          closeMenu(true);
+        });
+        o.addEventListener('keydown', (e) => {
+          const options = langOptions();
+          const index = options.indexOf(o);
+          if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Home' || e.key === 'End') {
+            e.preventDefault();
+            const next =
+              e.key === 'Home' ? 0 :
+              e.key === 'End' ? options.length - 1 :
+              e.key === 'ArrowDown' ? index + 1 : index - 1;
+            options[(next + options.length) % options.length]?.focus();
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            closeMenu(true);
+          }
         });
       });
       document.addEventListener('click', (e) => {
         if (menu && !menu.contains(e.target as Node)) closeMenu();
       });
       document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape') closeMenu();
+        if (e.key === 'Escape' && menu?.classList.contains('is-open')) closeMenu(true);
       });
     </script>
   </body>

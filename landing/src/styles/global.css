@@ -316,12 +316,25 @@ code, pre {
   color: var(--text-2);
   letter-spacing: 0;
 }
+.hero__risk {
+  max-width: 38rem;
+  margin: 16px auto 0;
+  font-size: 15px;
+  line-height: 1.5;
+  color: var(--text);
+}
 .hero__cta {
   display: flex;
   gap: 12px;
   justify-content: center;
   flex-wrap: wrap;
-  margin-top: 32px;
+  margin-top: 20px;
+}
+.hero__lang {
+  margin-top: 14px;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--text-3);
 }
 .hero__shot { margin: 64px auto 0; width: fit-content; }
 
@@ -381,7 +394,7 @@ code, pre {
 /* ---------- Sections ---------- */
 .section { padding-block: 100px; }
 .section--bordered { box-shadow: var(--border-color) 0px 1px 0px 0px; }
-.section__head { max-width: 720px; margin: 0 auto 56px; text-align: center; }
+.section__head { max-width: 720px; margin: 0 auto 40px; text-align: center; }
 .section__title {
   font-size: clamp(30px, 4vw, 40px);
   font-weight: 600;
@@ -404,7 +417,7 @@ code, pre {
   box-shadow: var(--card-shadow);
   transition: box-shadow .2s ease, transform .2s ease;
 }
-.card:hover { transform: translateY(-2px); }
+.card:hover { box-shadow: var(--ring), var(--shadow-soft) 0px 2px 2px; }
 .card__title {
   font-size: 24px;
   font-weight: 600;

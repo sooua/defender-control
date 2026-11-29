@@ -1,5 +1,5 @@
 ---
-const repo = 'https://github.com/sooua/defender-control';
+import { download, repo } from '../links';
 
 const slides = [
   { src: '/assets/screenshot-en.png', alt: 'Defender Control running in English', dot: 'EN', label: 'English' },
@@ -13,13 +13,16 @@ const slides = [
   <div class="hero__glow" aria-hidden="true"></div>
   <div class="container hero__inner">
     <span class="badge" data-i18n="hero_badge">Native Win32 · ~300 KB · Zero dependencies</span>
-    <h1 class="hero__title" data-i18n-html="hero_title">Toggle Windows&nbsp;Defender<br />in one&nbsp;click</h1>
+    <h1 class="hero__title" data-i18n-html="hero_title">Toggle Windows&nbsp;Defender <br />in one&nbsp;click</h1>
     <p class="hero__subtitle" data-i18n="hero_subtitle">
       A native Windows tool that turns Defender off and back on from a single button, writing a
       registry backup and a restore point first so every change can be undone
     </p>
+    <p class="hero__risk" data-i18n="hero_risk">
+      Disabling Defender lowers this PC's security. Only use it on a machine you own.
+    </p>
     <div class="hero__cta">
-      <a class="btn btn--dark btn--lg" href={`${repo}/releases`} target="_blank" rel="noopener" data-i18n="hero_download">Download for Windows</a>
+      <a class="btn btn--dark btn--lg" href={download} target="_blank" rel="noopener" data-i18n="hero_download">Download for Windows</a>
       <a class="btn btn--ghost btn--lg" href={repo} target="_blank" rel="noopener" data-i18n="hero_source">View source</a>
     </div>
 
@@ -34,12 +37,14 @@ const slides = [
           {
             slides.map((s, k) => (
               <img
+                id={`hero-slide-${k}`}
                 class:list={['carousel__slide', { 'is-active': k === 0 }]}
                 src={s.src}
                 alt={s.alt}
                 width="439"
                 height="474"
                 loading={k === 0 ? 'eager' : 'lazy'}
+                aria-hidden={k === 0 ? 'false' : 'true'}
               />
             ))
           }
@@ -51,7 +56,12 @@ const slides = [
             <button
               class:list={['carousel__dot', { 'is-active': k === 0 }]}
               type="button"
+              role="tab"
+              id={`hero-tab-${k}`}
               data-i={k}
+              aria-controls={`hero-slide-${k}`}
+              aria-selected={k === 0 ? 'true' : 'false'}
+              tabindex={k === 0 ? 0 : -1}
               aria-label={s.label}
             >
               {s.dot}
@@ -59,6 +69,7 @@ const slides = [
           ))
         }
       </div>
+      <p class="hero__lang" data-i18n="hero_lang">Follows the system language, and remembers your choice.</p>
     </div>
   </div>
 </section>
@@ -67,18 +78,24 @@ const slides = [
   const root = document.getElementById('heroCarousel');
   if (root) {
     const slides = Array.from(root.querySelectorAll<HTMLElement>('.carousel__slide'));
-    const dots = Array.from(document.querySelectorAll<HTMLElement>('.carousel__dot'));
+    const dots = Array.from(document.querySelectorAll<HTMLButtonElement>('.carousel__dot'));
     const DELAY = 2800;
-    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
     let i = 0;
     let timer: number | null = null;
 
     function show(n: number) {
       i = (n + slides.length) % slides.length;
-      slides.forEach((s, k) => s.classList.toggle('is-active', k === i));
+      slides.forEach((s, k) => {
+        const on = k === i;
+        s.classList.toggle('is-active', on);
+        s.setAttribute('aria-hidden', on ? 'false' : 'true');
+      });
       dots.forEach((d, k) => {
-        d.classList.toggle('is-active', k === i);
-        d.setAttribute('aria-selected', k === i ? 'true' : 'false');
+        const on = k === i;
+        d.classList.toggle('is-active', on);
+        d.setAttribute('aria-selected', on ? 'true' : 'false');
+        d.tabIndex = on ? 0 : -1;
       });
     }
     function stop() {
@@ -88,20 +105,33 @@ const slides = [
       }
     }
     function start() {
-      if (reduce) return;
+      if (motion.matches) return;
       stop();
       timer = window.setInterval(() => show(i + 1), DELAY);
     }
 
-    dots.forEach((d) =>
+    dots.forEach((d, idx) => {
       d.addEventListener('click', () => {
         show(Number(d.dataset.i));
         start();
-      })
-    );
+      });
+      d.addEventListener('keydown', (e) => {
+        if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft' && e.key !== 'Home' && e.key !== 'End') return;
+        e.preventDefault();
+        const next =
+          e.key === 'Home' ? 0 :
+          e.key === 'End' ? dots.length - 1 :
+          e.key === 'ArrowRight' ? idx + 1 : idx - 1;
+        const n = (next + dots.length) % dots.length;
+        show(n);
+        dots[n].focus();
+        start();
+      });
+    });
     root.addEventListener('mouseenter', stop);
     root.addEventListener('mouseleave', start);
     document.addEventListener('visibilitychange', () => (document.hidden ? stop() : start()));
+    motion.addEventListener('change', () => (motion.matches ? stop() : start()));
 
     show(0);
     start();
