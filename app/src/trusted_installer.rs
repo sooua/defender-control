@@ -1,11 +1,13 @@
 use std::ffi::c_void;
 use std::mem;
+use windows::core::PCWSTR;
 use windows::Win32::Foundation::*;
 use windows::Win32::Security::*;
+use windows::Win32::System::Diagnostics::ToolHelp::*;
 use windows::Win32::System::Services::*;
 use windows::Win32::System::Threading::*;
-use windows::Win32::System::Diagnostics::ToolHelp::*;
-use windows::core::PCWSTR;
+
+use crate::logic;
 
 fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -71,7 +73,6 @@ fn enable_privilege(name: &str) -> Result<(), String> {
 
 fn find_process_pid(name: &str) -> Result<u32, String> {
     unsafe {
-        let wide_name = to_wide(name);
         let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
             .map_err(|e| format!("CreateToolhelp32Snapshot failed: {}", e))?;
 
@@ -81,7 +82,7 @@ fn find_process_pid(name: &str) -> Result<u32, String> {
         let mut pid = None;
         if Process32FirstW(snapshot, &mut entry).is_ok() {
             loop {
-                if entry.szExeFile.starts_with(&wide_name) {
+                if logic::exe_name_matches(&entry.szExeFile, name) {
                     pid = Some(entry.th32ProcessID);
                     break;
                 }
@@ -110,8 +111,12 @@ fn impersonate_system() -> Result<(), String> {
         .map_err(|e| format!("OpenProcess(winlogon.exe) failed: {}", e))?;
 
         let mut token = HANDLE::default();
-        OpenProcessToken(proc, TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_QUERY | TOKEN_IMPERSONATE, &mut token)
-            .map_err(|e| format!("OpenProcessToken(winlogon.exe) failed: {}", e))?;
+        OpenProcessToken(
+            proc,
+            TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_QUERY | TOKEN_IMPERSONATE,
+            &mut token,
+        )
+        .map_err(|e| format!("OpenProcessToken(winlogon.exe) failed: {}", e))?;
         let _ = CloseHandle(proc);
 
         let mut dup = HANDLE::default();
@@ -158,12 +163,7 @@ fn start_ti_service() -> Result<u32, String> {
                 &mut status as *mut _ as *mut u8,
                 mem::size_of::<SERVICE_STATUS_PROCESS>(),
             );
-            let qr = QueryServiceStatusEx(
-                svc,
-                SC_STATUS_PROCESS_INFO,
-                Some(buf),
-                &mut needed,
-            );
+            let qr = QueryServiceStatusEx(svc, SC_STATUS_PROCESS_INFO, Some(buf), &mut needed);
 
             if qr.is_err() {
                 let _ = CloseServiceHandle(svc);
@@ -210,16 +210,16 @@ fn start_ti_service() -> Result<u32, String> {
 
 fn impersonate_ti_process(pid: u32) -> Result<(), String> {
     unsafe {
-        let proc = OpenProcess(
-            PROCESS_DUP_HANDLE | PROCESS_QUERY_INFORMATION,
-            false,
-            pid,
-        )
-        .map_err(|e| format!("OpenProcess(TrustedInstaller.exe) failed: {}", e))?;
+        let proc = OpenProcess(PROCESS_DUP_HANDLE | PROCESS_QUERY_INFORMATION, false, pid)
+            .map_err(|e| format!("OpenProcess(TrustedInstaller.exe) failed: {}", e))?;
 
         let mut token = HANDLE::default();
-        OpenProcessToken(proc, TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_QUERY | TOKEN_IMPERSONATE, &mut token)
-            .map_err(|e| format!("OpenProcessToken(TrustedInstaller.exe) failed: {}", e))?;
+        OpenProcessToken(
+            proc,
+            TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_QUERY | TOKEN_IMPERSONATE,
+            &mut token,
+        )
+        .map_err(|e| format!("OpenProcessToken(TrustedInstaller.exe) failed: {}", e))?;
         let _ = CloseHandle(proc);
 
         let mut dup = HANDLE::default();

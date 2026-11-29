@@ -1,11 +1,13 @@
+use std::os::windows::process::CommandExt;
+use windows::core::PCWSTR;
 use windows::Win32::Foundation::*;
+use windows::Win32::System::Diagnostics::ToolHelp::*;
 use windows::Win32::System::Registry::*;
+use windows::Win32::System::Restore::*;
 use windows::Win32::System::Services::*;
 use windows::Win32::System::Threading::*;
-use windows::Win32::System::Diagnostics::ToolHelp::*;
-use windows::Win32::System::Restore::*;
-use windows::core::PCWSTR;
-use std::os::windows::process::CommandExt;
+
+use crate::logic;
 
 /// Prevents a console window from flashing when we spawn powershell/cmd.
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -151,11 +153,7 @@ pub fn set_service_startup(name: &str, start_type: u32) {
     let wide = to_wide(name);
     unsafe {
         if let Ok(mgr) = OpenSCManagerW(None, None, SC_MANAGER_CONNECT) {
-            if let Ok(svc) = OpenServiceW(
-                mgr,
-                PCWSTR(wide.as_ptr()),
-                SERVICE_CHANGE_CONFIG,
-            ) {
+            if let Ok(svc) = OpenServiceW(mgr, PCWSTR(wide.as_ptr()), SERVICE_CHANGE_CONFIG) {
                 let _ = ChangeServiceConfigW(
                     svc,
                     ENUM_SERVICE_TYPE(SERVICE_NO_CHANGE),
@@ -196,12 +194,6 @@ pub fn set_driver_startup(name: &str, start: u32) {
 
 // ────────────── Process ──────────────
 
-/// Case-insensitive exact match of a NUL-terminated PROCESSENTRY32W image name.
-pub fn exe_name_matches(sz: &[u16], target: &str) -> bool {
-    let end = sz.iter().position(|&c| c == 0).unwrap_or(sz.len());
-    String::from_utf16_lossy(&sz[..end]).eq_ignore_ascii_case(target)
-}
-
 fn kill_process(name: &str) {
     unsafe {
         let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -210,8 +202,9 @@ fn kill_process(name: &str) {
             entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
             if Process32FirstW(snapshot, &mut entry).is_ok() {
                 loop {
-                    if exe_name_matches(&entry.szExeFile, name) {
-                        if let Ok(proc) = OpenProcess(PROCESS_TERMINATE, false, entry.th32ProcessID) {
+                    if logic::exe_name_matches(&entry.szExeFile, name) {
+                        if let Ok(proc) = OpenProcess(PROCESS_TERMINATE, false, entry.th32ProcessID)
+                        {
                             let _ = TerminateProcess(proc, 0);
                             let _ = CloseHandle(proc);
                         }
@@ -230,19 +223,39 @@ fn kill_process(name: &str) {
 
 pub fn kill_smartscreen() {
     kill_process("smartscreen.exe");
-    reg_set_dword(r"SOFTWARE\Policies\Microsoft\Windows\System", "EnableSmartScreen", 0);
+    reg_set_dword(
+        r"SOFTWARE\Policies\Microsoft\Windows\System",
+        "EnableSmartScreen",
+        0,
+    );
 }
 
 // ────────────── Tamper Protection ──────────────
 
 pub fn disable_tamper_protection() {
-    reg_set_dword(r"SOFTWARE\Policies\Microsoft\Windows Defender", "DisableTamperProtection", 1);
-    reg_set_dword(r"SOFTWARE\Policies\Microsoft\Windows Defender", "DisableAntiSpyware", 1);
-    reg_set_dword(r"SOFTWARE\Microsoft\Windows Defender\Features", "TamperProtection", 0);
+    reg_set_dword(
+        r"SOFTWARE\Policies\Microsoft\Windows Defender",
+        "DisableTamperProtection",
+        1,
+    );
+    reg_set_dword(
+        r"SOFTWARE\Policies\Microsoft\Windows Defender",
+        "DisableAntiSpyware",
+        1,
+    );
+    reg_set_dword(
+        r"SOFTWARE\Microsoft\Windows Defender\Features",
+        "TamperProtection",
+        0,
+    );
 }
 
 pub fn enable_tamper_protection() {
-    reg_set_dword(r"SOFTWARE\Microsoft\Windows Defender\Features", "TamperProtection", 5);
+    reg_set_dword(
+        r"SOFTWARE\Microsoft\Windows Defender\Features",
+        "TamperProtection",
+        5,
+    );
 }
 
 // ────────────── WdFilter Altitude (kernel driver blocker) ──────────────
@@ -306,18 +319,66 @@ fn reg_delete_key_value(subkey: &str, name: &str) {
 // ────────────── Registry Sets ──────────────
 
 pub fn set_registry_disable() {
-    reg_set_dword(r"SOFTWARE\Policies\Microsoft\Windows Defender", "DisableAntiSpyware", 1);
-    reg_set_dword(r"SOFTWARE\Policies\Microsoft\Windows Defender", "DisableAntiVirus", 1);
-    reg_set_dword(r"SOFTWARE\Policies\Microsoft\Windows Defender", "DisableTamperProtection", 1);
-    reg_set_dword(r"SOFTWARE\Microsoft\Windows Defender", "DisableAntiSpyware", 1);
-    reg_set_dword(r"SOFTWARE\Microsoft\Windows Defender", "DisableAntiVirus", 1);
-    reg_set_dword(r"SOFTWARE\Microsoft\Windows Defender\Real-Time Protection", "DisableRealtimeMonitoring", 1);
-    reg_set_dword(r"SOFTWARE\Microsoft\Windows Defender\Real-Time Protection", "DisableBehaviorMonitoring", 1);
-    reg_set_dword(r"SOFTWARE\Microsoft\Windows Defender\Real-Time Protection", "DisableOnAccessProtection", 1);
-    reg_set_dword(r"SOFTWARE\Microsoft\Windows Defender\Real-Time Protection", "DisableScanOnRealtimeEnable", 1);
-    reg_set_dword(r"SOFTWARE\Microsoft\Windows Defender\SpyNet", "DisableBlockAtFirstSeen", 1);
-    reg_set_dword(r"SOFTWARE\Microsoft\Windows Defender\SpyNet", "SubmitSamplesConsent", 2);
-    reg_set_dword(r"SOFTWARE\Microsoft\Windows Defender\SpyNet", "MAPSReporting", 0);
+    reg_set_dword(
+        r"SOFTWARE\Policies\Microsoft\Windows Defender",
+        "DisableAntiSpyware",
+        1,
+    );
+    reg_set_dword(
+        r"SOFTWARE\Policies\Microsoft\Windows Defender",
+        "DisableAntiVirus",
+        1,
+    );
+    reg_set_dword(
+        r"SOFTWARE\Policies\Microsoft\Windows Defender",
+        "DisableTamperProtection",
+        1,
+    );
+    reg_set_dword(
+        r"SOFTWARE\Microsoft\Windows Defender",
+        "DisableAntiSpyware",
+        1,
+    );
+    reg_set_dword(
+        r"SOFTWARE\Microsoft\Windows Defender",
+        "DisableAntiVirus",
+        1,
+    );
+    reg_set_dword(
+        r"SOFTWARE\Microsoft\Windows Defender\Real-Time Protection",
+        "DisableRealtimeMonitoring",
+        1,
+    );
+    reg_set_dword(
+        r"SOFTWARE\Microsoft\Windows Defender\Real-Time Protection",
+        "DisableBehaviorMonitoring",
+        1,
+    );
+    reg_set_dword(
+        r"SOFTWARE\Microsoft\Windows Defender\Real-Time Protection",
+        "DisableOnAccessProtection",
+        1,
+    );
+    reg_set_dword(
+        r"SOFTWARE\Microsoft\Windows Defender\Real-Time Protection",
+        "DisableScanOnRealtimeEnable",
+        1,
+    );
+    reg_set_dword(
+        r"SOFTWARE\Microsoft\Windows Defender\SpyNet",
+        "DisableBlockAtFirstSeen",
+        1,
+    );
+    reg_set_dword(
+        r"SOFTWARE\Microsoft\Windows Defender\SpyNet",
+        "SubmitSamplesConsent",
+        2,
+    );
+    reg_set_dword(
+        r"SOFTWARE\Microsoft\Windows Defender\SpyNet",
+        "MAPSReporting",
+        0,
+    );
     reg_set_dword(r"SYSTEM\CurrentControlSet\Services\WinDefend", "Start", 4);
     reg_set_dword(r"SYSTEM\CurrentControlSet\Services\WdFilter", "Start", 4);
     reg_set_dword(r"SYSTEM\CurrentControlSet\Services\WdNisDrv", "Start", 4);
@@ -331,18 +392,65 @@ pub fn set_registry_disable() {
 }
 
 pub fn set_registry_enable() {
-    reg_set_dword(r"SOFTWARE\Policies\Microsoft\Windows Defender", "DisableAntiSpyware", 0);
-    reg_set_dword(r"SOFTWARE\Policies\Microsoft\Windows Defender", "DisableAntiVirus", 0);
-    reg_delete_key_value(r"SOFTWARE\Policies\Microsoft\Windows Defender", "DisableTamperProtection");
-    reg_set_dword(r"SOFTWARE\Microsoft\Windows Defender", "DisableAntiSpyware", 0);
-    reg_set_dword(r"SOFTWARE\Microsoft\Windows Defender", "DisableAntiVirus", 0);
-    reg_set_dword(r"SOFTWARE\Microsoft\Windows Defender\Real-Time Protection", "DisableRealtimeMonitoring", 0);
-    reg_set_dword(r"SOFTWARE\Microsoft\Windows Defender\Real-Time Protection", "DisableBehaviorMonitoring", 0);
-    reg_set_dword(r"SOFTWARE\Microsoft\Windows Defender\Real-Time Protection", "DisableOnAccessProtection", 0);
-    reg_set_dword(r"SOFTWARE\Microsoft\Windows Defender\Real-Time Protection", "DisableScanOnRealtimeEnable", 0);
-    reg_set_dword(r"SOFTWARE\Microsoft\Windows Defender\SpyNet", "DisableBlockAtFirstSeen", 0);
-    reg_set_dword(r"SOFTWARE\Microsoft\Windows Defender\SpyNet", "SubmitSamplesConsent", 1);
-    reg_set_dword(r"SOFTWARE\Microsoft\Windows Defender\SpyNet", "MAPSReporting", 2);
+    reg_set_dword(
+        r"SOFTWARE\Policies\Microsoft\Windows Defender",
+        "DisableAntiSpyware",
+        0,
+    );
+    reg_set_dword(
+        r"SOFTWARE\Policies\Microsoft\Windows Defender",
+        "DisableAntiVirus",
+        0,
+    );
+    reg_delete_key_value(
+        r"SOFTWARE\Policies\Microsoft\Windows Defender",
+        "DisableTamperProtection",
+    );
+    reg_set_dword(
+        r"SOFTWARE\Microsoft\Windows Defender",
+        "DisableAntiSpyware",
+        0,
+    );
+    reg_set_dword(
+        r"SOFTWARE\Microsoft\Windows Defender",
+        "DisableAntiVirus",
+        0,
+    );
+    reg_set_dword(
+        r"SOFTWARE\Microsoft\Windows Defender\Real-Time Protection",
+        "DisableRealtimeMonitoring",
+        0,
+    );
+    reg_set_dword(
+        r"SOFTWARE\Microsoft\Windows Defender\Real-Time Protection",
+        "DisableBehaviorMonitoring",
+        0,
+    );
+    reg_set_dword(
+        r"SOFTWARE\Microsoft\Windows Defender\Real-Time Protection",
+        "DisableOnAccessProtection",
+        0,
+    );
+    reg_set_dword(
+        r"SOFTWARE\Microsoft\Windows Defender\Real-Time Protection",
+        "DisableScanOnRealtimeEnable",
+        0,
+    );
+    reg_set_dword(
+        r"SOFTWARE\Microsoft\Windows Defender\SpyNet",
+        "DisableBlockAtFirstSeen",
+        0,
+    );
+    reg_set_dword(
+        r"SOFTWARE\Microsoft\Windows Defender\SpyNet",
+        "SubmitSamplesConsent",
+        1,
+    );
+    reg_set_dword(
+        r"SOFTWARE\Microsoft\Windows Defender\SpyNet",
+        "MAPSReporting",
+        2,
+    );
     reg_set_dword(r"SYSTEM\CurrentControlSet\Services\WinDefend", "Start", 2);
     reg_set_dword(r"SYSTEM\CurrentControlSet\Services\WdFilter", "Start", 0);
     reg_set_dword(r"SYSTEM\CurrentControlSet\Services\WdNisDrv", "Start", 3);
@@ -397,8 +505,6 @@ $p = @{
     DisableScriptScanning = $false
     DisableAntiSpyware = $false
     DisableAntiVirus = $false
-    EnableControlledFolderAccess = "Enabled"
-    PUAProtection = "Enabled"
     SubmitSamplesConsent = 1
     MAPSReporting = 2
     SignatureDisableUpdateOnStartupWithoutEngine = $false
@@ -482,12 +588,8 @@ fn get_service_state(name: &str) -> String {
                     &mut status as *mut _ as *mut u8,
                     std::mem::size_of::<SERVICE_STATUS_PROCESS>(),
                 );
-                let ret = QueryServiceStatusEx(
-                    svc,
-                    SC_STATUS_PROCESS_INFO,
-                    Some(buf_slice),
-                    &mut needed,
-                );
+                let ret =
+                    QueryServiceStatusEx(svc, SC_STATUS_PROCESS_INFO, Some(buf_slice), &mut needed);
                 let state = if ret.is_ok() {
                     match status.dwCurrentState.0 {
                         1 => "Stopped",
@@ -514,7 +616,14 @@ fn get_service_state(name: &str) -> String {
 }
 
 pub fn get_service_status() -> Vec<ServiceInfo> {
-    let names = ["WinDefend", "WdNisSvc", "SecurityHealthService", "wscsvc", "WdFilter", "WdNisDrv"];
+    let names = [
+        "WinDefend",
+        "WdNisSvc",
+        "SecurityHealthService",
+        "wscsvc",
+        "WdFilter",
+        "WdNisDrv",
+    ];
     names
         .iter()
         .map(|name| ServiceInfo {
@@ -544,10 +653,20 @@ pub fn get_status() -> DefenderStatus {
     let services = get_service_status();
 
     // Check registry first (definitive, works even without PowerShell)
-    let disable_policy = reg_check_dword(r"SOFTWARE\Policies\Microsoft\Windows Defender", "DisableAntiSpyware");
-    let disable_local = reg_check_dword(r"SOFTWARE\Microsoft\Windows Defender", "DisableAntiSpyware");
-    let disable_rtm = reg_check_dword(r"SOFTWARE\Microsoft\Windows Defender\Real-Time Protection", "DisableRealtimeMonitoring");
-    let tamper_policy = reg_check_dword(r"SOFTWARE\Policies\Microsoft\Windows Defender", "DisableTamperProtection");
+    let disable_policy = reg_check_dword(
+        r"SOFTWARE\Policies\Microsoft\Windows Defender",
+        "DisableAntiSpyware",
+    );
+    let disable_local =
+        reg_check_dword(r"SOFTWARE\Microsoft\Windows Defender", "DisableAntiSpyware");
+    let disable_rtm = reg_check_dword(
+        r"SOFTWARE\Microsoft\Windows Defender\Real-Time Protection",
+        "DisableRealtimeMonitoring",
+    );
+    let tamper_policy = reg_check_dword(
+        r"SOFTWARE\Policies\Microsoft\Windows Defender",
+        "DisableTamperProtection",
+    );
 
     // PowerShell as secondary source
     let script = r#"
@@ -562,8 +681,8 @@ if ($prefs) {
 }
 "#;
 
-    let mut ps_realtime = true;
-    let mut ps_antivirus = true;
+    let mut ps_realtime = None;
+    let mut ps_antivirus = None;
     if let Ok(out) = std::process::Command::new("powershell")
         .args(["-NoProfile", "-Command", script])
         .creation_flags(CREATE_NO_WINDOW)
@@ -572,43 +691,42 @@ if ($prefs) {
         let stdout = String::from_utf8_lossy(&out.stdout);
         for line in stdout.lines() {
             if let Some(val) = line.strip_prefix("RTP=") {
-                ps_realtime = val.trim() == "True";
+                ps_realtime = Some(val.trim().eq_ignore_ascii_case("true"));
             }
             if let Some(val) = line.strip_prefix("AV=") {
-                ps_antivirus = val.trim() == "True";
+                ps_antivirus = Some(val.trim().eq_ignore_ascii_case("true"));
             }
             if let Some(val) = line.strip_prefix("DRM=") {
-                if val.trim() == "True" {
-                    ps_realtime = false;
+                if val.trim().eq_ignore_ascii_case("true") {
+                    ps_realtime = Some(false);
                 }
             }
         }
     }
 
-    // Registry overrides PowerShell: if DisableAntiSpyware=1 or DisableRealtimeMonitoring=1, consider it disabled
-    let realtime = if disable_rtm == Some(1) || disable_local == Some(1) || disable_policy == Some(1) {
-        false
-    } else {
-        ps_realtime
-    };
-    let antivirus = if disable_local == Some(1) || disable_policy == Some(1) {
-        false
-    } else {
-        ps_antivirus
-    };
+    // Registry policy wins. With no PowerShell reading, a disabled WinDefend
+    // service is off — silence must not be reported as "protected".
+    let service_off =
+        reg_get_dword(r"SYSTEM\CurrentControlSet\Services\WinDefend", "Start") == Some(4);
+    let realtime = logic::protection_on(
+        disable_rtm == Some(1) || disable_local == Some(1) || disable_policy == Some(1),
+        ps_realtime,
+        service_off,
+    );
+    let antivirus = logic::protection_on(
+        disable_local == Some(1) || disable_policy == Some(1),
+        ps_antivirus,
+        service_off,
+    );
 
-    let tp = reg_get_dword(r"SOFTWARE\Microsoft\Windows Defender\Features", "TamperProtection");
+    let tp = reg_get_dword(
+        r"SOFTWARE\Microsoft\Windows Defender\Features",
+        "TamperProtection",
+    );
     let tamper_from_features = tp == Some(5);
     let tamper = tamper_policy != Some(1) && tamper_from_features;
 
-    let overall = if !realtime && !antivirus {
-        "Disabled"
-    } else if realtime {
-        "Protected"
-    } else {
-        "Partial"
-    }
-    .to_string();
+    let overall = logic::overall_status(realtime, antivirus).to_string();
 
     DefenderStatus {
         overall_status: overall,
@@ -654,7 +772,12 @@ pub fn disable_all() {
 pub fn enable_all() {
     enable_tamper_protection();
     restore_wdfilter_altitude();
-    for (name, start) in &[("wscsvc", 2u32), ("SecurityHealthService", 2u32), ("WinDefend", 2u32), ("WdNisSvc", 3u32)] {
+    for (name, start) in &[
+        ("wscsvc", 2u32),
+        ("SecurityHealthService", 2u32),
+        ("WinDefend", 2u32),
+        ("WdNisSvc", 3u32),
+    ] {
         set_service_startup(name, *start);
         start_service(name);
     }
@@ -674,15 +797,17 @@ pub fn enable_all() {
 /// Update services. WaaSMedicSvc is the "medic" that resurrects wuauserv; uhssvc is the
 /// Update Health Service. Both need Start forced via registry (ChangeServiceConfig is
 /// access-denied even for admins), which works under the caller's TI token.
-const WU_SERVICES: &[&str] = &["wuauserv", "UsoSvc", "uhssvc", "WaaSMedicSvc", "BITS", "DoSvc"];
 
 /// Scheduled-task folders Windows uses to wake and re-trigger updates.
-const WU_TASK_PATHS: &str =
-    r"'\Microsoft\Windows\UpdateOrchestrator\*','\Microsoft\Windows\WaaSMedic\*','\Microsoft\Windows\WindowsUpdate\*','\Microsoft\Windows\InstallService\*','\Microsoft\Windows\UpdateAssistant\*'";
+const WU_TASK_PATHS: &str = r"'\Microsoft\Windows\UpdateOrchestrator\*','\Microsoft\Windows\WaaSMedic\*','\Microsoft\Windows\WindowsUpdate\*','\Microsoft\Windows\InstallService\*','\Microsoft\Windows\UpdateAssistant\*'";
 
 /// Disable (false) or re-enable (true) all update scheduled tasks. Reversible.
 fn set_update_tasks(enabled: bool) {
-    let verb = if enabled { "Enable-ScheduledTask" } else { "Disable-ScheduledTask" };
+    let verb = if enabled {
+        "Enable-ScheduledTask"
+    } else {
+        "Disable-ScheduledTask"
+    };
     let script = format!(
         "Get-ScheduledTask -TaskPath {} -ErrorAction SilentlyContinue | {}",
         WU_TASK_PATHS, verb
@@ -704,35 +829,44 @@ fn sc_failure_clear(name: &str) {
 
 /// Reversibly disable Windows Update.
 pub fn disable_windows_update() {
-    for svc in WU_SERVICES {
+    for svc in logic::WU_SERVICES {
         sc_failure_clear(svc); // kill recovery first, else stop triggers a restart
         stop_service(svc);
         set_service_startup(svc, 4);
         set_driver_startup(svc, 4); // registry Start for the protected ones (WaaSMedic/uhssvc)
     }
     // Policy: block automatic updates.
-    reg_set_dword(r"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU", "NoAutoUpdate", 1);
-    reg_set_dword(r"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU", "AUOptions", 1);
+    reg_set_dword(
+        r"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU",
+        "NoAutoUpdate",
+        1,
+    );
+    reg_set_dword(
+        r"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU",
+        "AUOptions",
+        1,
+    );
     set_update_tasks(false);
 }
 
 /// Restore Windows Update to Windows defaults.
 pub fn enable_windows_update() {
-    reg_delete_key_value(r"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU", "NoAutoUpdate");
-    reg_delete_key_value(r"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU", "AUOptions");
-    // Default Start types (Win10/11): most Manual; UsoSvc Auto; uhssvc Manual.
-    for (name, start) in &[
-        ("WaaSMedicSvc", 3u32),
-        ("uhssvc", 3u32),
-        ("wuauserv", 3u32),
-        ("UsoSvc", 2u32),
-        ("BITS", 3u32),
-        ("DoSvc", 3u32),
-    ] {
+    reg_delete_key_value(
+        r"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU",
+        "NoAutoUpdate",
+    );
+    reg_delete_key_value(
+        r"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU",
+        "AUOptions",
+    );
+    for (name, start) in logic::WU_SERVICES.iter().zip(logic::WU_DEFAULT_STARTS) {
         // Drop the neutralized recovery config so SCM regenerates its defaults.
-        reg_delete_key_value(&format!(r"SYSTEM\CurrentControlSet\Services\{}", name), "FailureActions");
-        set_service_startup(name, *start);
-        set_driver_startup(name, *start); // also fix the registry Start we wrote on disable
+        reg_delete_key_value(
+            &format!(r"SYSTEM\CurrentControlSet\Services\{}", name),
+            "FailureActions",
+        );
+        set_service_startup(name, start);
+        set_driver_startup(name, start); // also fix the registry Start we wrote on disable
     }
     set_update_tasks(true);
     start_service("wuauserv");
@@ -788,33 +922,61 @@ pub fn create_restore_point(description: &str) {
 
 fn backup_dir() -> std::path::PathBuf {
     let base = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".to_string());
-    std::path::PathBuf::from(base).join("DefenderControl").join("backup")
+    std::path::PathBuf::from(base)
+        .join("DefenderControl")
+        .join("backup")
 }
 
 /// (filename, registry key) pairs we snapshot before disabling.
 const BACKUP_KEYS: &[(&str, &str)] = &[
     ("def_local", r"HKLM\SOFTWARE\Microsoft\Windows Defender"),
-    ("def_policy", r"HKLM\SOFTWARE\Policies\Microsoft\Windows Defender"),
-    ("windefend", r"HKLM\SYSTEM\CurrentControlSet\Services\WinDefend"),
-    ("wdfilter", r"HKLM\SYSTEM\CurrentControlSet\Services\WdFilter"),
-    ("wdnisdrv", r"HKLM\SYSTEM\CurrentControlSet\Services\WdNisDrv"),
-    ("wdnissvc", r"HKLM\SYSTEM\CurrentControlSet\Services\WdNisSvc"),
+    (
+        "def_policy",
+        r"HKLM\SOFTWARE\Policies\Microsoft\Windows Defender",
+    ),
+    (
+        "windefend",
+        r"HKLM\SYSTEM\CurrentControlSet\Services\WinDefend",
+    ),
+    (
+        "wdfilter",
+        r"HKLM\SYSTEM\CurrentControlSet\Services\WdFilter",
+    ),
+    (
+        "wdnisdrv",
+        r"HKLM\SYSTEM\CurrentControlSet\Services\WdNisDrv",
+    ),
+    (
+        "wdnissvc",
+        r"HKLM\SYSTEM\CurrentControlSet\Services\WdNisSvc",
+    ),
     ("wdboot", r"HKLM\SYSTEM\CurrentControlSet\Services\WdBoot"),
-    ("sechealth", r"HKLM\SYSTEM\CurrentControlSet\Services\SecurityHealthService"),
+    (
+        "sechealth",
+        r"HKLM\SYSTEM\CurrentControlSet\Services\SecurityHealthService",
+    ),
 ];
 
-/// Export current Defender-related registry to .reg files (best effort).
-pub fn backup_registry() {
+/// Export current Defender-related registry to .reg files.
+/// Each flag is that key's export. `reg.exe` is invoked directly so a
+/// non-ASCII profile path is not crushed by cmd.exe's code page.
+pub fn backup_registry() -> Vec<bool> {
     let dir = backup_dir();
     let _ = std::fs::create_dir_all(&dir);
-    for (file, key) in BACKUP_KEYS {
-        let path = dir.join(format!("{}.reg", file));
-        let arg = format!("reg export \"{}\" \"{}\" /y", key, path.display());
-        let _ = std::process::Command::new("cmd")
-            .args(["/C", &arg])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
-    }
+    BACKUP_KEYS
+        .iter()
+        .map(|(file, key)| {
+            let path = dir.join(format!("{}.reg", file));
+            std::process::Command::new("reg")
+                .args(["export", key])
+                .arg(&path)
+                .arg("/y")
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .map(|out| out.status.success())
+                .unwrap_or(false)
+        })
+        .collect()
 }
 
 /// True if a previous backup exists on disk.
@@ -826,54 +988,106 @@ pub fn has_backup() -> bool {
         .any(|(f, _)| dir.join(format!("{}.reg", f)).exists())
 }
 
-/// Restore Defender registry from backup. Returns true if at least one file imported.
-pub fn restore_registry_from_backup() -> bool {
+/// Import each backup file. Flags follow `BACKUP_KEYS`; a missing file is false.
+pub fn restore_registry_from_backup() -> Vec<bool> {
     let dir = backup_dir();
-    let mut any = false;
-    for (file, _key) in BACKUP_KEYS {
-        let path = dir.join(format!("{}.reg", file));
-        if path.exists() {
-            let arg = format!("reg import \"{}\"", path.display());
-            let ok = std::process::Command::new("cmd")
-                .args(["/C", &arg])
+    BACKUP_KEYS
+        .iter()
+        .map(|(file, _key)| {
+            let path = dir.join(format!("{}.reg", file));
+            if !path.exists() {
+                return false;
+            }
+            std::process::Command::new("reg")
+                .arg("import")
+                .arg(&path)
                 .creation_flags(CREATE_NO_WINDOW)
                 .output()
-                .map(|o| o.status.success())
-                .unwrap_or(false);
-            any = any || ok;
-        }
+                .map(|out| out.status.success())
+                .unwrap_or(false)
+        })
+        .collect()
+}
+
+/// `Start` dword for a service, if the key can be read.
+pub fn read_service_start(name: &str) -> Option<u32> {
+    let key = format!(r"SYSTEM\CurrentControlSet\Services\{}", name);
+    reg_get_dword(&key, "Start")
+}
+
+pub struct WuObservation {
+    pub starts: [Option<u32>; 6],
+    pub no_auto_update: Option<u32>,
+    pub au_options: Option<u32>,
+}
+
+/// Read the Windows Update start types and AU policy this tool writes.
+pub fn observe_windows_update() -> WuObservation {
+    let mut starts = [None; 6];
+    for (slot, name) in starts.iter_mut().zip(logic::WU_SERVICES) {
+        *slot = read_service_start(name);
     }
-    any
+    WuObservation {
+        starts,
+        no_auto_update: reg_get_dword(
+            r"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU",
+            "NoAutoUpdate",
+        ),
+        au_options: reg_get_dword(
+            r"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU",
+            "AUOptions",
+        ),
+    }
 }
 
 // ────────────── Scheduled Watch Task ──────────────
 
-pub fn install_watch_task() {
-    let exe = std::env::current_exe().ok()
+pub fn install_watch_task() -> bool {
+    let exe = std::env::current_exe()
+        .ok()
         .and_then(|p| p.to_str().map(|s| s.to_string()))
         .unwrap_or_else(|| "defender-control.exe".to_string());
-
-    let script = format!(
-        r#"schtasks /Create /SC ONLOGON /TN "DefenderControlWatch" /TR "\"{}\" --watch" /RL HIGHEST /F"#,
-        exe
-    );
-
-    let _ = std::process::Command::new("cmd")
-        .args(["/C", &script])
+    let tr = logic::watch_task_command(&exe);
+    std::process::Command::new("schtasks")
+        .args([
+            "/Create",
+            "/SC",
+            "ONLOGON",
+            "/TN",
+            "DefenderControlWatch",
+            "/RL",
+            "HIGHEST",
+            "/F",
+            "/TR",
+            &tr,
+        ])
         .creation_flags(CREATE_NO_WINDOW)
-        .output();
+        .output()
+        .map(|out| out.status.success())
+        .unwrap_or(false)
 }
 
-pub fn remove_watch_task() {
-    let _ = std::process::Command::new("cmd")
-        .args(["/C", r#"schtasks /Delete /TN "DefenderControlWatch" /F"#])
+pub fn remove_watch_task() -> bool {
+    std::process::Command::new("schtasks")
+        .args(["/Delete", "/TN", "DefenderControlWatch", "/F"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map(|out| out.status.success())
+        .unwrap_or(false)
+}
+
+/// Stop a running `--watch` process without touching the GUI, which shares its image name.
+pub fn stop_watchers() {
+    let script = r#"Get-CimInstance Win32_Process -Filter "Name='defender-control.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match '(^|\s)--watch(\s|$)' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"#;
+    let _ = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-Command", script])
         .creation_flags(CREATE_NO_WINDOW)
         .output();
 }
 
 pub fn is_watch_installed() -> bool {
-    let out = std::process::Command::new("cmd")
-        .args(["/C", r#"schtasks /Query /TN "DefenderControlWatch" /FO CSV"#])
+    let out = std::process::Command::new("schtasks")
+        .args(["/Query", "/TN", "DefenderControlWatch", "/FO", "CSV"])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
         .ok()
@@ -892,15 +1106,18 @@ pub fn is_watch_installed() -> bool {
 /// Registry-only quick check (no PowerShell) used by the watcher hot loop.
 /// Returns true if Defender appears to be (re-)enabled.
 fn defender_looks_enabled() -> bool {
-    let dis_policy = reg_get_dword(r"SOFTWARE\Policies\Microsoft\Windows Defender", "DisableAntiSpyware");
+    let dis_policy = reg_get_dword(
+        r"SOFTWARE\Policies\Microsoft\Windows Defender",
+        "DisableAntiSpyware",
+    );
     let dis_local = reg_get_dword(r"SOFTWARE\Microsoft\Windows Defender", "DisableAntiSpyware");
     let dis_rtm = reg_get_dword(
         r"SOFTWARE\Microsoft\Windows Defender\Real-Time Protection",
         "DisableRealtimeMonitoring",
     );
     let start = reg_get_dword(r"SYSTEM\CurrentControlSet\Services\WinDefend", "Start");
-    let disabled = start == Some(4)
-        && (dis_local == Some(1) || dis_policy == Some(1) || dis_rtm == Some(1));
+    let disabled =
+        start == Some(4) && (dis_local == Some(1) || dis_policy == Some(1) || dis_rtm == Some(1));
     !disabled
 }
 
