@@ -7,9 +7,11 @@
     "dev": "astro dev",
     "build": "astro build",
     "preview": "astro preview",
+    "test:e2e": "playwright test",
     "astro": "astro"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.1",
     "astro": "^5.6.0"
   }
 }

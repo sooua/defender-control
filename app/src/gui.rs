@@ -18,9 +18,7 @@ use windows::Win32::Graphics::Gdi::{
     TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Controls::{
-    DRAWITEMSTRUCT, ODS_DISABLED, ODS_SELECTED, WM_MOUSELEAVE,
-};
+use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_DISABLED, ODS_SELECTED, WM_MOUSELEAVE};
 use windows::Win32::UI::HiDpi::GetDpiForSystem;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, ReleaseCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
@@ -30,6 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::defender;
 use crate::lang;
+use crate::logic;
 use crate::trusted_installer;
 
 // ────────────── Control IDs ──────────────
@@ -67,11 +66,11 @@ const C_BORDER: COLORREF = rgb(229, 229, 229); // shadow-border ≈ #e5e5e5
 const C_TEXT: COLORREF = rgb(23, 23, 23); // #171717
 const C_MUTED: COLORREF = rgb(102, 102, 102); // #666
 const C_FAINT: COLORREF = rgb(140, 140, 140); // light labels
-// Vivid signal colors — used for the status DOT only (decorative, not text).
+                                              // Vivid signal colors — used for the status DOT only (decorative, not text).
 const C_GREEN: COLORREF = rgb(0, 164, 108); // success dot
 const C_RED: COLORREF = rgb(255, 91, 79); // Ship Red dot #ff5b4f
 const C_AMBER: COLORREF = rgb(240, 158, 30); // partial dot
-// Darker variants for VALUE TEXT so they clear 4.5:1 on white.
+                                             // Darker variants for VALUE TEXT so they clear 4.5:1 on white.
 const C_GREEN_TX: COLORREF = rgb(8, 120, 78); // ≈ 4.7:1
 const C_RED_TX: COLORREF = rgb(200, 30, 40); // ≈ 5.0:1
 const C_LOGO: COLORREF = rgb(229, 72, 77); // brand mark red (#e5484d)
@@ -126,6 +125,8 @@ static IS_WATCH_INSTALLED: AtomicBool = AtomicBool::new(false);
 static HOT_TITLE: AtomicI32 = AtomicI32::new(0); // 0 none, 1 min, 2 close
 static HOT_BTN: AtomicIsize = AtomicIsize::new(0);
 static SHOW_SERVICES: AtomicBool = AtomicBool::new(false);
+static OP_BUSY: AtomicBool = AtomicBool::new(false);
+static SNAP_GEN: AtomicU32 = AtomicU32::new(0);
 
 /// Current window height (logical px): taller when the services panel is open.
 fn current_h() -> i32 {
@@ -136,6 +137,7 @@ fn current_h() -> i32 {
     }
 }
 
+#[derive(Clone)]
 struct Snapshot {
     overall: String,
     rt: bool,
@@ -143,7 +145,11 @@ struct Snapshot {
     tamper: bool,
     services: Vec<(String, String, String)>,
 }
-static SNAPSHOT: Mutex<Option<Snapshot>> = Mutex::new(None);
+struct SnapState {
+    gen: u32,
+    data: Option<Snapshot>,
+}
+static SNAPSHOT: Mutex<SnapState> = Mutex::new(SnapState { gen: 0, data: None });
 
 // Latest activity/result line shown under the status heading.
 static STATUS_LINE: Mutex<String> = Mutex::new(String::new());
@@ -191,7 +197,12 @@ fn post_op_done(hwnd: HWND, msg: &str, success: bool) {
     let s = Box::into_raw(Box::new(msg.to_string()));
     let level = if success { LOG_SUCCESS } else { LOG_ERROR };
     unsafe {
-        let _ = PostMessageW(Some(hwnd), WM_USER_OP_DONE, WPARAM(level), LPARAM(s as isize));
+        let _ = PostMessageW(
+            Some(hwnd),
+            WM_USER_OP_DONE,
+            WPARAM(level),
+            LPARAM(s as isize),
+        );
     }
 }
 fn post_refresh_done(hwnd: HWND) {
@@ -265,7 +276,13 @@ unsafe fn rrect(
     }
 }
 
-unsafe fn dot(hdc: windows::Win32::Graphics::Gdi::HDC, cx: i32, cy: i32, rad: i32, color: COLORREF) {
+unsafe fn dot(
+    hdc: windows::Win32::Graphics::Gdi::HDC,
+    cx: i32,
+    cy: i32,
+    rad: i32,
+    color: COLORREF,
+) {
     let b = CreateSolidBrush(color);
     let ob = SelectObject(hdc, HGDIOBJ(b.0));
     let op = SelectObject(hdc, GetStockObject(NULL_PEN));
@@ -333,12 +350,14 @@ unsafe fn blit_icon(
         }
         let oldb = SelectObject(mem, HGDIOBJ(dib.0));
         let bf = BLENDFUNCTION {
-            BlendOp: 0,            // AC_SRC_OVER
+            BlendOp: 0, // AC_SRC_OVER
             BlendFlags: 0,
             SourceConstantAlpha: 255,
-            AlphaFormat: 1,        // AC_SRC_ALPHA (premultiplied)
+            AlphaFormat: 1, // AC_SRC_ALPHA (premultiplied)
         };
-        let _ = AlphaBlend(hdc, x, y, bs as i32, bs as i32, mem, 0, 0, bs as i32, bs as i32, bf);
+        let _ = AlphaBlend(
+            hdc, x, y, bs as i32, bs as i32, mem, 0, 0, bs as i32, bs as i32, bf,
+        );
         SelectObject(mem, oldb);
         let _ = DeleteObject(HGDIOBJ(dib.0));
     }
@@ -372,7 +391,12 @@ unsafe fn dtext(
     SetTextColor(hdc, color);
     SetBkMode(hdc, TRANSPARENT);
     let mut buf: Vec<u16> = text.encode_utf16().collect();
-    let mut rc = RECT { left: l, top: t, right: r, bottom: b };
+    let mut rc = RECT {
+        left: l,
+        top: t,
+        right: r,
+        bottom: b,
+    };
     DrawTextW(hdc, &mut buf, &mut rc, flags);
 }
 
@@ -388,8 +412,14 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             WM_NCCALCSIZE if wparam.0 != 0 => LRESULT(0), // remove the native frame/caption
             WM_GETMINMAXINFO => {
                 let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
-                mmi.ptMinTrackSize = POINT { x: sc(W), y: sc(current_h()) };
-                mmi.ptMaxTrackSize = POINT { x: sc(W), y: sc(current_h()) };
+                mmi.ptMinTrackSize = POINT {
+                    x: sc(W),
+                    y: sc(current_h()),
+                };
+                mmi.ptMaxTrackSize = POINT {
+                    x: sc(W),
+                    y: sc(current_h()),
+                };
                 LRESULT(0)
             }
             WM_ERASEBKGND => LRESULT(1),
@@ -477,7 +507,13 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             WM_USER_REFRESH_DONE => {
                 let _ = InvalidateRect(Some(hwnd), None, false);
-                enable_buttons(hwnd, true);
+                // Enable only once the newest read is on screen. An older refresh
+                // finishing mid-toggle must not unlock the button on stale state.
+                let applied = SNAPSHOT.lock().unwrap().gen;
+                let latest = SNAP_GEN.load(Ordering::Acquire);
+                if !OP_BUSY.load(Ordering::Acquire) && applied == latest {
+                    enable_buttons(hwnd, true);
+                }
                 LRESULT(0)
             }
             WM_USER_OP_DONE => {
@@ -486,8 +522,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     let s = Box::from_raw(s_ptr);
                     append_log(hwnd, &s, wparam.0);
                 }
+                OP_BUSY.store(false, Ordering::Release);
+                // Stay disabled until this refresh lands, so the label matches the new state.
                 on_refresh(hwnd);
-                enable_buttons(hwnd, true);
                 LRESULT(0)
             }
             WM_DESTROY => {
@@ -538,7 +575,12 @@ unsafe fn paint(hwnd: HWND, hdc: windows::Win32::Graphics::Gdi::HDC) {
 
     // Background
     let bg = CreateSolidBrush(C_BG);
-    let full = RECT { left: 0, top: 0, right: sc(W), bottom: sc(current_h()) };
+    let full = RECT {
+        left: 0,
+        top: 0,
+        right: sc(W),
+        bottom: sc(current_h()),
+    };
     FillRect(hdc, &full, bg);
     let _ = DeleteObject(HGDIOBJ(bg.0));
 
@@ -566,16 +608,52 @@ unsafe fn paint(hwnd: HWND, hdc: windows::Win32::Graphics::Gdi::HDC) {
     );
 
     if hot == 4 {
-        rrect(hdc, github_l, tbt, github_l + sc(TB_BTN), tbb, sc(8), Some(C_SEC_HOT), None);
+        rrect(
+            hdc,
+            github_l,
+            tbt,
+            github_l + sc(TB_BTN),
+            tbb,
+            sc(8),
+            Some(C_SEC_HOT),
+            None,
+        );
     }
     if hot == 3 {
-        rrect(hdc, globe_l, tbt, globe_l + sc(TB_BTN), tbb, sc(8), Some(C_SEC_HOT), None);
+        rrect(
+            hdc,
+            globe_l,
+            tbt,
+            globe_l + sc(TB_BTN),
+            tbb,
+            sc(8),
+            Some(C_SEC_HOT),
+            None,
+        );
     }
     if hot == 1 {
-        rrect(hdc, min_l, tbt, min_l + sc(TB_BTN), tbb, sc(8), Some(C_SEC_HOT), None);
+        rrect(
+            hdc,
+            min_l,
+            tbt,
+            min_l + sc(TB_BTN),
+            tbb,
+            sc(8),
+            Some(C_SEC_HOT),
+            None,
+        );
     }
     if hot == 2 {
-        rrect(hdc, close_l, tbt, close_l + sc(TB_BTN), tbb, sc(8), Some(C_RED), None);
+        rrect(
+            hdc,
+            close_l,
+            tbt,
+            close_l + sc(TB_BTN),
+            tbb,
+            sc(8),
+            Some(C_RED),
+            None,
+        );
     }
     // Vector logos (GitHub mark + globe), tinted & alpha-blended.
     let icon_box = sc(14);
@@ -614,14 +692,18 @@ unsafe fn paint(hwnd: HWND, hdc: windows::Win32::Graphics::Gdi::HDC) {
         tbt,
         close_l + sc(TB_BTN),
         tbb,
-        if hot == 2 { rgb(255, 255, 255) } else { C_MUTED },
+        if hot == 2 {
+            rgb(255, 255, 255)
+        } else {
+            C_MUTED
+        },
         th.f_norm,
         DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
     );
 
     // Pull snapshot
     let guard = SNAPSHOT.lock().unwrap();
-    let snap = guard.as_ref();
+    let snap = guard.data.as_ref();
 
     // ── Status heading (flat: dot + big text) ──
     let (overall_txt, overall_color) = match snap.map(|s| s.overall.as_str()) {
@@ -679,13 +761,27 @@ unsafe fn paint(hwnd: HWND, hdc: windows::Win32::Graphics::Gdi::HDC) {
         };
         let vw = text_w(hdc, th.f_bold, vtxt);
         dtext(
-            hdc, label, x, ry0, x + lw, ry0 + sc(ROW_H),
-            C_MUTED, th.f_small, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+            hdc,
+            label,
+            x,
+            ry0,
+            x + lw,
+            ry0 + sc(ROW_H),
+            C_MUTED,
+            th.f_small,
+            DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
         );
         let vx = x + lw + sc(5);
         dtext(
-            hdc, vtxt, vx, ry0, right, ry0 + sc(ROW_H),
-            vcol, th.f_bold, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+            hdc,
+            vtxt,
+            vx,
+            ry0,
+            right,
+            ry0 + sc(ROW_H),
+            vcol,
+            th.f_bold,
+            DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
         );
         x = vx + vw + gap;
     }
@@ -725,23 +821,54 @@ unsafe fn paint(hwnd: HWND, hdc: windows::Win32::Graphics::Gdi::HDC) {
                 let ry = rows_y + i as i32 * sc(SVC_ROW_H);
                 if i > 0 {
                     let sep = CreateSolidBrush(C_HAIR);
-                    let line = RECT { left: sc(M), top: ry, right: sc(W - M), bottom: ry + 1 };
+                    let line = RECT {
+                        left: sc(M),
+                        top: ry,
+                        right: sc(W - M),
+                        bottom: ry + 1,
+                    };
                     FillRect(hdc, &line, sep);
                     let _ = DeleteObject(HGDIOBJ(sep.0));
                 }
                 dtext(
-                    hdc, name, sc(M), ry, col_status - sc(6), ry + sc(SVC_ROW_H),
-                    C_TEXT, th.f_norm,
+                    hdc,
+                    name,
+                    sc(M),
+                    ry,
+                    col_status - sc(6),
+                    ry + sc(SVC_ROW_H),
+                    C_TEXT,
+                    th.f_norm,
                     DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
                 );
-                let scol = if status == "Running" { C_GREEN_TX } else { C_MUTED };
+                let status_txt = logic::localize_service_field(lang::code(s.lang), status);
+                let startup_txt = logic::localize_service_field(lang::code(s.lang), startup);
+                let scol = if status == "Running" {
+                    C_GREEN_TX
+                } else {
+                    C_MUTED
+                };
                 dtext(
-                    hdc, status, col_status, ry, col_start - sc(6), ry + sc(SVC_ROW_H),
-                    scol, th.f_norm, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                    hdc,
+                    status_txt,
+                    col_status,
+                    ry,
+                    col_start - sc(6),
+                    ry + sc(SVC_ROW_H),
+                    scol,
+                    th.f_norm,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
                 );
                 dtext(
-                    hdc, startup, col_start, ry, sc(W - M), ry + sc(SVC_ROW_H),
-                    C_MUTED, th.f_norm, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                    hdc,
+                    startup_txt,
+                    col_start,
+                    ry,
+                    sc(W - M),
+                    ry + sc(SVC_ROW_H),
+                    C_MUTED,
+                    th.f_norm,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
                 );
             }
         }
@@ -787,7 +914,11 @@ unsafe fn draw_button(dis: &DRAWITEMSTRUCT) {
         (
             f,
             if disabled { Some(C_BORDER) } else { None },
-            if disabled { C_FAINT } else { rgb(255, 255, 255) },
+            if disabled {
+                C_FAINT
+            } else {
+                rgb(255, 255, 255)
+            },
         )
     } else {
         // Secondary: white fill, shadow-border, dark text
@@ -872,7 +1003,11 @@ fn create_controls(hwnd: HWND) {
 
         let btns = [
             (IDC_BTN_PRIMARY, sc(M), sc(PRIMARY_W)),
-            (IDC_BTN_MORE, sc(M) + sc(PRIMARY_W) + sc(BTN_GAP), sc(MORE_W)),
+            (
+                IDC_BTN_MORE,
+                sc(M) + sc(PRIMARY_W) + sc(BTN_GAP),
+                sc(MORE_W),
+            ),
         ];
         for (id, x, w) in btns {
             let h = CreateWindowExW(
@@ -898,6 +1033,8 @@ fn create_controls(hwnd: HWND) {
         // Initialize watch-task state from the system (fixes stale button label).
         IS_WATCH_INSTALLED.store(defender::is_watch_installed(), Ordering::Relaxed);
 
+        // The primary action stays disabled until the first real status arrives.
+        enable_buttons(hwnd, false);
         on_refresh(hwnd);
     }
 }
@@ -936,7 +1073,15 @@ fn map_overall(s: &lang::Strings, overall: &str) -> &'static str {
 /// The primary toggle acts as "enable" only when Defender is fully disabled.
 fn primary_is_enable() -> bool {
     let g = SNAPSHOT.lock().unwrap();
-    matches!(g.as_ref().map(|s| s.overall.as_str()), Some("Disabled"))
+    matches!(
+        g.data.as_ref().map(|s| s.overall.as_str()),
+        Some("Disabled")
+    )
+}
+
+/// One toggle at a time. Returns false when another operation already holds the window.
+fn try_begin_op() -> bool {
+    !OP_BUSY.swap(true, Ordering::AcqRel)
 }
 fn primary_label() -> &'static str {
     let s = lang::get_strings();
@@ -955,6 +1100,9 @@ fn on_primary(hwnd: HWND) {
 }
 
 fn on_disable(hwnd: HWND) {
+    if !try_begin_op() {
+        return;
+    }
     let s = lang::get_strings();
     let confirmed = unsafe {
         MessageBoxW(
@@ -965,6 +1113,7 @@ fn on_disable(hwnd: HWND) {
         ) == IDYES
     };
     if !confirmed {
+        OP_BUSY.store(false, Ordering::Release);
         return;
     }
     enable_buttons(hwnd, false);
@@ -980,9 +1129,15 @@ fn on_disable(hwnd: HWND) {
             defender::create_restore_point(s.restore_point_desc);
             sleep_ms(150);
 
-            post_log(hwnd_copy, s.log_backup, LOG_STEP);
-            defender::backup_registry();
-            sleep_ms(150);
+            let st = defender::get_status();
+            if logic::should_capture_backup(st.real_time_protection_on, st.antivirus_enabled) {
+                post_log(hwnd_copy, s.log_backup, LOG_STEP);
+                let exported = defender::backup_registry();
+                if !logic::essential_registry_ok(&exported) {
+                    return Err(s.msg_backup_fail.to_string());
+                }
+                sleep_ms(150);
+            }
 
             post_log(hwnd_copy, s.log_disable_tamper, LOG_STEP);
             defender::disable_tamper_protection();
@@ -1024,10 +1179,6 @@ fn on_disable(hwnd: HWND) {
             defender::set_ifeo_debugger();
             sleep_ms(150);
 
-            post_log(hwnd_copy, s.log_install_watch, LOG_STEP);
-            defender::install_watch_task();
-            IS_WATCH_INSTALLED.store(true, Ordering::Relaxed);
-
             Result::<(), String>::Ok(())
         });
         let (ok, msg) = match result {
@@ -1036,12 +1187,23 @@ fn on_disable(hwnd: HWND) {
                 // emulated (e.g. ARM) VMs — poll a few times before judging.
                 let mut st = defender::get_status();
                 let mut tries = 0;
-                while (st.real_time_protection_on || st.antivirus_enabled) && tries < 8 {
+                while !logic::toggle_succeeded(
+                    false,
+                    st.real_time_protection_on,
+                    st.antivirus_enabled,
+                ) && tries < 8
+                {
                     sleep_ms(500);
                     st = defender::get_status();
                     tries += 1;
                 }
-                if !st.real_time_protection_on && !st.antivirus_enabled {
+                if logic::toggle_succeeded(false, st.real_time_protection_on, st.antivirus_enabled)
+                {
+                    // Watch is optional to keep, but only record it once disable stuck
+                    // and the task query agrees. Run it as the admin, not as TI.
+                    post_log(hwnd_copy, s.log_install_watch, LOG_STEP);
+                    let _ = defender::install_watch_task();
+                    IS_WATCH_INSTALLED.store(defender::is_watch_installed(), Ordering::Relaxed);
                     (true, s.msg_disable_ok.to_string())
                 } else {
                     // Tamper Protection (when it can't be turned off programmatically,
@@ -1057,7 +1219,10 @@ fn on_disable(hwnd: HWND) {
                             );
                         }
                     }
-                    (false, format!("{}{}", s.msg_op_fail, map_overall(&s, &st.overall_status)))
+                    (
+                        false,
+                        format!("{}{}", s.msg_op_fail, map_overall(&s, &st.overall_status)),
+                    )
                 }
             }
             Ok(Err(e)) => (false, e),
@@ -1067,16 +1232,38 @@ fn on_disable(hwnd: HWND) {
     });
 }
 
+/// Start type for one service during enable. The live value is read only
+/// after that service's own backup imported; otherwise it is still Start=4.
+fn startup_for(imported: &[bool], name: &str, default_start: u32) -> u32 {
+    let own = logic::service_backup_slot(name)
+        .and_then(|index| imported.get(index).copied())
+        .unwrap_or(false);
+    let live = if own {
+        defender::read_service_start(name)
+    } else {
+        None
+    };
+    logic::start_to_apply(own, live, default_start)
+}
+
 fn on_enable(hwnd: HWND) {
+    if !try_begin_op() {
+        return;
+    }
     let s = lang::get_strings();
     enable_buttons(hwnd, false);
     append_log(hwnd, s.log_ti_acquire, LOG_STEP);
     let hwnd_raw = unsafe { hwnd_to_raw(hwnd) };
     std::thread::spawn(move || {
         let hwnd_copy = unsafe { raw_to_hwnd(hwnd_raw) };
+        // Drop the watchdog before any registry write, or it re-disables mid-enable.
+        defender::stop_watchers();
         let result = std::panic::catch_unwind(|| {
             let _guard = trusted_installer::escalate_to_ti()
                 .map_err(|e| format!("{}{}", s.msg_ti_fail, e))?;
+
+            post_log(hwnd_copy, s.log_remove_watch, LOG_STEP);
+            let _ = defender::remove_watch_task();
 
             post_log(hwnd_copy, s.log_restore_altitude, LOG_STEP);
             defender::restore_wdfilter_altitude();
@@ -1092,56 +1279,65 @@ fn on_enable(hwnd: HWND) {
             defender::restore_service_ppl("SecurityHealthService");
             sleep_ms(150);
 
-            // Prefer restoring the user's original config from backup.
+            // Prefer the user's original config. Built-in defaults run only when
+            // that backup is missing, and they must not turn extra features on.
+            // A service whose own key was not imported still gets its default:
+            // disable already wrote Start=4, and that live value is not a backup.
             post_log(hwnd_copy, s.log_restore_backup, LOG_STEP);
-            let restored = defender::restore_registry_from_backup();
-            if !restored {
+            let imported = defender::restore_registry_from_backup();
+            let restored = logic::essential_registry_ok(&imported);
+            if logic::apply_builtin_enable_defaults(restored) {
                 post_log(hwnd_copy, s.log_write_registry, LOG_STEP);
                 defender::set_registry_enable();
-                defender::set_driver_startup("WdFilter", 0);
-                defender::set_driver_startup("WdBoot", 0);
-                defender::set_driver_startup("WdNisDrv", 3);
+            }
+            for (name, default_start) in logic::DEFENDER_DRIVER_DEFAULTS {
+                defender::set_driver_startup(name, startup_for(&imported, name, default_start));
             }
             sleep_ms(150);
 
             post_log(hwnd_copy, s.log_start_services, LOG_STEP);
-            defender::set_service_startup("wscsvc", 2);
-            defender::set_service_startup("SecurityHealthService", 2);
-            defender::set_service_startup("WinDefend", 2);
-            defender::set_service_startup("WdNisSvc", 3);
-            for svc in &["wscsvc", "SecurityHealthService", "WinDefend", "WdNisSvc"] {
-                defender::start_service(svc);
+            for (name, default_start) in logic::DEFENDER_SERVICE_DEFAULTS {
+                defender::set_service_startup(name, startup_for(&imported, name, default_start));
+                defender::start_service(name);
             }
             sleep_ms(150);
 
-            post_log(hwnd_copy, s.log_mp_pref, LOG_STEP);
-            defender::set_mp_preference_enable();
-            sleep_ms(150);
+            if logic::apply_builtin_enable_defaults(restored) {
+                post_log(hwnd_copy, s.log_mp_pref, LOG_STEP);
+                defender::set_mp_preference_enable();
+                sleep_ms(150);
+            }
 
             post_log(hwnd_copy, s.log_remove_ifeo, LOG_STEP);
             defender::remove_ifeo_debugger();
             sleep_ms(150);
 
-            post_log(hwnd_copy, s.log_remove_watch, LOG_STEP);
-            defender::remove_watch_task();
-            IS_WATCH_INSTALLED.store(false, Ordering::Relaxed);
-
             Result::<(), String>::Ok(())
         });
+        IS_WATCH_INSTALLED.store(defender::is_watch_installed(), Ordering::Relaxed);
         let (ok, msg) = match result {
             Ok(Ok(())) => {
                 // State can lag the operation on slow/emulated (e.g. ARM) VMs.
+                // Success is both protections, not whichever one returns first.
                 let mut st = defender::get_status();
                 let mut tries = 0;
-                while !(st.real_time_protection_on || st.antivirus_enabled) && tries < 8 {
+                while !logic::toggle_succeeded(
+                    true,
+                    st.real_time_protection_on,
+                    st.antivirus_enabled,
+                ) && tries < 8
+                {
                     sleep_ms(500);
                     st = defender::get_status();
                     tries += 1;
                 }
-                if st.real_time_protection_on || st.antivirus_enabled {
+                if logic::toggle_succeeded(true, st.real_time_protection_on, st.antivirus_enabled) {
                     (true, s.msg_enable_ok.to_string())
                 } else {
-                    (false, format!("{}{}", s.msg_op_fail, map_overall(&s, &st.overall_status)))
+                    (
+                        false,
+                        format!("{}{}", s.msg_op_fail, map_overall(&s, &st.overall_status)),
+                    )
                 }
             }
             Ok(Err(e)) => (false, e),
@@ -1155,6 +1351,9 @@ fn on_enable(hwnd: HWND) {
 /// reversible. Reuses the shared op-done plumbing; no restore point (service Start
 /// types + one policy value, far lighter than the Defender path).
 fn on_windows_update(hwnd: HWND, enable: bool) {
+    if !try_begin_op() {
+        return;
+    }
     let s = lang::get_strings();
     if !enable {
         let confirmed = unsafe {
@@ -1166,6 +1365,7 @@ fn on_windows_update(hwnd: HWND, enable: bool) {
             ) == IDYES
         };
         if !confirmed {
+            OP_BUSY.store(false, Ordering::Release);
             return;
         }
     }
@@ -1187,10 +1387,32 @@ fn on_windows_update(hwnd: HWND, enable: bool) {
             Result::<(), String>::Ok(())
         });
         let (ok, msg) = match result {
-            Ok(Ok(())) => (
-                true,
-                if enable { s.msg_wu_enable_ok } else { s.msg_wu_disable_ok }.to_string(),
-            ),
+            Ok(Ok(())) => {
+                let obs = defender::observe_windows_update();
+                let held = if enable {
+                    logic::wu_enable_holds(
+                        &obs.starts,
+                        &logic::WU_DEFAULT_STARTS,
+                        obs.no_auto_update,
+                        obs.au_options,
+                    )
+                } else {
+                    logic::wu_disable_holds(&obs.starts, obs.no_auto_update, obs.au_options)
+                };
+                if held {
+                    (
+                        true,
+                        if enable {
+                            s.msg_wu_enable_ok
+                        } else {
+                            s.msg_wu_disable_ok
+                        }
+                        .to_string(),
+                    )
+                } else {
+                    (false, s.msg_wu_unconfirmed.to_string())
+                }
+            }
             Ok(Err(e)) => (false, e),
             Err(_) => (false, s.msg_op_panic.to_string()),
         };
@@ -1199,6 +1421,7 @@ fn on_windows_update(hwnd: HWND, enable: bool) {
 }
 
 fn on_refresh(hwnd: HWND) {
+    let gen = SNAP_GEN.fetch_add(1, Ordering::Relaxed) + 1;
     let hwnd_raw = unsafe { hwnd_to_raw(hwnd) };
     std::thread::spawn(move || {
         let hwnd_copy = unsafe { raw_to_hwnd(hwnd_raw) };
@@ -1208,28 +1431,50 @@ fn on_refresh(hwnd: HWND) {
             .iter()
             .map(|x| (x.name.clone(), x.status.clone(), x.startup_type.clone()))
             .collect();
-        *SNAPSHOT.lock().unwrap() = Some(Snapshot {
-            overall: st.overall_status,
-            rt: st.real_time_protection_on,
-            av: st.antivirus_enabled,
-            tamper: st.tamper_protection_on,
-            services,
-        });
+        {
+            let mut guard = SNAPSHOT.lock().unwrap();
+            if !logic::snapshot_is_newer(gen, guard.gen) {
+                return;
+            }
+            guard.gen = gen;
+            guard.data = Some(Snapshot {
+                overall: st.overall_status,
+                rt: st.real_time_protection_on,
+                av: st.antivirus_enabled,
+                tamper: st.tamper_protection_on,
+                services,
+            });
+        }
         post_refresh_done(hwnd_copy);
     });
 }
 
 fn on_toggle_watch(hwnd: HWND) {
+    if OP_BUSY.load(Ordering::Acquire) {
+        return;
+    }
     let s = lang::get_strings();
-    let installed = IS_WATCH_INSTALLED.load(Ordering::Relaxed);
-    if installed {
-        defender::remove_watch_task();
-        IS_WATCH_INSTALLED.store(false, Ordering::Relaxed);
-        append_log(hwnd, s.msg_watch_removed, LOG_SUCCESS);
+    let want_installed = !IS_WATCH_INSTALLED.load(Ordering::Relaxed);
+    if want_installed {
+        let _ = defender::install_watch_task();
     } else {
-        defender::install_watch_task();
-        IS_WATCH_INSTALLED.store(true, Ordering::Relaxed);
-        append_log(hwnd, s.msg_watch_installed, LOG_SUCCESS);
+        defender::stop_watchers();
+        let _ = defender::remove_watch_task();
+    }
+    let now = defender::is_watch_installed();
+    IS_WATCH_INSTALLED.store(now, Ordering::Relaxed);
+    if logic::watch_reached(want_installed, now) {
+        append_log(
+            hwnd,
+            if now {
+                s.msg_watch_installed
+            } else {
+                s.msg_watch_removed
+            },
+            LOG_SUCCESS,
+        );
+    } else {
+        append_log(hwnd, s.msg_watch_fail, LOG_ERROR);
     }
 }
 
@@ -1262,7 +1507,11 @@ fn on_pick_language(hwnd: HWND) {
             (4u32, "한국어", lang::Lang::Ko),
         ];
         for (id, label, l) in items {
-            let flags = if l == cur { MF_STRING | MF_CHECKED } else { MF_STRING };
+            let flags = if l == cur {
+                MF_STRING | MF_CHECKED
+            } else {
+                MF_STRING
+            };
             let _ = AppendMenuW(menu, flags, id as usize, &HSTRING::from(label));
         }
         // Position the menu just under the globe button.
@@ -1319,23 +1568,64 @@ fn on_more_menu(hwnd: HWND) {
             Ok(m) => m,
             Err(_) => return,
         };
-        // Opposite action of the primary toggle, refresh, watch, log ops.
-        if primary_is_enable() {
-            let _ = AppendMenuW(menu, MF_STRING, MENU_DISABLE as usize, &HSTRING::from(s.btn_disable));
+        // Mutations are gray while a toggle is in flight. Refresh and the
+        // service list stay available.
+        let action = if OP_BUSY.load(Ordering::Acquire) {
+            MF_STRING | MF_GRAYED
         } else {
-            let _ = AppendMenuW(menu, MF_STRING, MENU_ENABLE as usize, &HSTRING::from(s.btn_enable));
+            MF_STRING
+        };
+        if primary_is_enable() {
+            let _ = AppendMenuW(
+                menu,
+                action,
+                MENU_DISABLE as usize,
+                &HSTRING::from(s.btn_disable),
+            );
+        } else {
+            let _ = AppendMenuW(
+                menu,
+                action,
+                MENU_ENABLE as usize,
+                &HSTRING::from(s.btn_enable),
+            );
         }
-        let _ = AppendMenuW(menu, MF_STRING, MENU_REFRESH as usize, &HSTRING::from(s.btn_refresh));
-        let _ = AppendMenuW(menu, MF_STRING, MENU_SERVICES as usize, &HSTRING::from(s.service_group));
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            MENU_REFRESH as usize,
+            &HSTRING::from(s.btn_refresh),
+        );
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            MENU_SERVICES as usize,
+            &HSTRING::from(s.service_group),
+        );
         let watch_label = if IS_WATCH_INSTALLED.load(Ordering::Relaxed) {
             s.btn_watch_remove
         } else {
             s.btn_watch_install
         };
-        let _ = AppendMenuW(menu, MF_STRING, MENU_WATCH as usize, &HSTRING::from(watch_label));
+        let _ = AppendMenuW(
+            menu,
+            action,
+            MENU_WATCH as usize,
+            &HSTRING::from(watch_label),
+        );
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        let _ = AppendMenuW(menu, MF_STRING, MENU_WU_DISABLE as usize, &HSTRING::from(s.btn_wu_disable));
-        let _ = AppendMenuW(menu, MF_STRING, MENU_WU_ENABLE as usize, &HSTRING::from(s.btn_wu_enable));
+        let _ = AppendMenuW(
+            menu,
+            action,
+            MENU_WU_DISABLE as usize,
+            &HSTRING::from(s.btn_wu_disable),
+        );
+        let _ = AppendMenuW(
+            menu,
+            action,
+            MENU_WU_ENABLE as usize,
+            &HSTRING::from(s.btn_wu_enable),
+        );
 
         let mut wr = RECT::default();
         let _ = GetWindowRect(hwnd, &mut wr);
@@ -1455,8 +1745,18 @@ pub fn run() -> Result<(), String> {
 
         // Taskbar icon
         if !app_icon.is_invalid() {
-            let _ = SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(app_icon.0 as isize)));
-            let _ = SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(LPARAM(app_icon.0 as isize)));
+            let _ = SendMessageW(
+                hwnd,
+                WM_SETICON,
+                Some(WPARAM(ICON_BIG as usize)),
+                Some(LPARAM(app_icon.0 as isize)),
+            );
+            let _ = SendMessageW(
+                hwnd,
+                WM_SETICON,
+                Some(WPARAM(ICON_SMALL as usize)),
+                Some(LPARAM(app_icon.0 as isize)),
+            );
         }
 
         let _ = ShowWindow(hwnd, SW_SHOW);

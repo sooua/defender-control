@@ -4,10 +4,10 @@ use windows::Win32::Globalization::GetUserDefaultUILanguage;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Lang {
-    En,   // English
-    Zh,   // Chinese (Simplified)
-    Ja,   // Japanese
-    Ko,   // Korean
+    En, // English
+    Zh, // Chinese (Simplified)
+    Ja, // Japanese
+    Ko, // Korean
 }
 
 // -1 = auto-detect; 0=En 1=Zh 2=Ja 3=Ko = user override.
@@ -29,7 +29,7 @@ fn idx_lang(i: i32) -> Lang {
         _ => Lang::En,
     }
 }
-fn lang_code(l: Lang) -> &'static str {
+pub fn code(l: Lang) -> &'static str {
     match l {
         Lang::En => "en",
         Lang::Zh => "zh",
@@ -78,7 +78,7 @@ pub fn set_lang(l: Lang) {
     if let Some(dir) = p.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let _ = std::fs::write(p, lang_code(l));
+    let _ = std::fs::write(p, code(l));
 }
 
 pub struct Strings {
@@ -151,6 +151,9 @@ pub struct Strings {
     pub log_wu_enable: &'static str,
     pub msg_wu_disable_ok: &'static str,
     pub msg_wu_enable_ok: &'static str,
+    pub msg_backup_fail: &'static str,
+    pub msg_watch_fail: &'static str,
+    pub msg_wu_unconfirmed: &'static str,
 }
 
 fn detect_lang() -> Lang {
@@ -159,10 +162,10 @@ fn detect_lang() -> Lang {
         let primary = lid & 0x3FF;
         let sub = (lid >> 10) & 0x3F;
         match (primary, sub) {
-            (4, _) => Lang::Zh,    // Chinese (Simplified)
-            (17, _) => Lang::Ja,    // Japanese
-            (18, _) => Lang::Ko,    // Korean
-            _ => Lang::En,          // Everything else -> English
+            (4, _) => Lang::Zh,  // Chinese (Simplified)
+            (17, _) => Lang::Ja, // Japanese
+            (18, _) => Lang::Ko, // Korean
+            _ => Lang::En,       // Everything else -> English
         }
     }
 }
@@ -239,6 +242,9 @@ pub fn get_strings() -> Strings {
             log_wu_enable: "正在恢复 Windows 更新服务...",
             msg_wu_disable_ok: "已关闭 Windows 更新",
             msg_wu_enable_ok: "已恢复 Windows 更新",
+            msg_backup_fail: "备份失败，未改动 Defender",
+            msg_watch_fail: "计划任务未改变",
+            msg_wu_unconfirmed: "Windows 更新状态未变",
         },
         Lang::Ja => Strings {
             lang: Lang::Ja,
@@ -310,6 +316,9 @@ pub fn get_strings() -> Strings {
             log_wu_enable: "Windows Update サービスを復元しています...",
             msg_wu_disable_ok: "Windows Update を無効にしました",
             msg_wu_enable_ok: "Windows Update を復元しました",
+            msg_backup_fail: "バックアップ失敗。Defender は未変更",
+            msg_watch_fail: "タスクは未変更",
+            msg_wu_unconfirmed: "Windows Update は未変更",
         },
         Lang::Ko => Strings {
             lang: Lang::Ko,
@@ -381,6 +390,9 @@ pub fn get_strings() -> Strings {
             log_wu_enable: "Windows 업데이트 서비스를 복원하는 중...",
             msg_wu_disable_ok: "Windows 업데이트를 껐습니다",
             msg_wu_enable_ok: "Windows 업데이트를 복원했습니다",
+            msg_backup_fail: "백업 실패. Defender 는 그대로",
+            msg_watch_fail: "예약 작업은 그대로",
+            msg_wu_unconfirmed: "Windows 업데이트는 그대로",
         },
         _ => Strings {
             lang: Lang::En,
@@ -452,6 +464,9 @@ pub fn get_strings() -> Strings {
             log_wu_enable: "Restoring Windows Update services...",
             msg_wu_disable_ok: "Windows Update disabled",
             msg_wu_enable_ok: "Windows Update restored",
+            msg_backup_fail: "Backup failed. Defender was not changed.",
+            msg_watch_fail: "Watch task was not changed.",
+            msg_wu_unconfirmed: "Windows Update state did not change.",
         },
     }
 }
