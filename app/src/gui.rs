@@ -18,7 +18,12 @@ use windows::Win32::Graphics::Gdi::{
     TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_DISABLED, ODS_SELECTED, WM_MOUSELEAVE};
+use windows::Win32::UI::Controls::{
+    TaskDialogIndirect, DRAWITEMSTRUCT, ODS_DISABLED, ODS_SELECTED, TASKDIALOGCONFIG,
+    TASKDIALOGCONFIG_0, TDCBF_NO_BUTTON, TDCBF_YES_BUTTON, TDF_ALLOW_DIALOG_CANCELLATION,
+    TDF_POSITION_RELATIVE_TO_WINDOW, TDF_SIZE_TO_CONTENT, TDF_VERIFICATION_FLAG_CHECKED,
+    TD_WARNING_ICON, WM_MOUSELEAVE,
+};
 use windows::Win32::UI::HiDpi::GetDpiForSystem;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, ReleaseCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
@@ -728,10 +733,17 @@ unsafe fn paint(hwnd: HWND, hdc: windows::Win32::Graphics::Gdi::HDC) {
 
     // ── Activity / result subtitle (only while there is something to say) ──
     let activity = STATUS_LINE.lock().unwrap().clone();
-    if !activity.is_empty() {
+    let hint = logic::status_hint(snap.map(|s| s.overall.as_str()), activity.is_empty());
+    let activity_line = match hint {
+        logic::StatusHint::Activity => activity.as_str(),
+        logic::StatusHint::Reading => s.status_reading,
+        logic::StatusHint::Partial => s.status_partial_hint,
+        logic::StatusHint::Quiet => "",
+    };
+    if !activity_line.is_empty() {
         dtext(
             hdc,
-            &activity,
+            activity_line,
             sc(M),
             sc(SUB_Y),
             sc(W - M),
@@ -1070,6 +1082,10 @@ fn map_overall(s: &lang::Strings, overall: &str) -> &'static str {
     }
 }
 
+fn has_snapshot() -> bool {
+    SNAPSHOT.lock().unwrap().data.is_some()
+}
+
 /// The primary toggle acts as "enable" only when Defender is fully disabled.
 fn primary_is_enable() -> bool {
     let g = SNAPSHOT.lock().unwrap();
@@ -1099,23 +1115,63 @@ fn on_primary(hwnd: HWND) {
     }
 }
 
+/// `Some(install_watch)` when the user confirms the disable.
+/// The checkbox is the desired logon-watch state and is remembered.
+fn confirm_disable(hwnd: HWND, s: &lang::Strings) -> Option<bool> {
+    let remembered = lang::watch_install_pref();
+    let title = to_wide(s.confirm_title);
+    let instruction = to_wide(s.confirm_disable);
+    let verify = to_wide(s.confirm_watch);
+    let mut flags =
+        TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW | TDF_SIZE_TO_CONTENT;
+    if remembered {
+        flags |= TDF_VERIFICATION_FLAG_CHECKED;
+    }
+    let config = TASKDIALOGCONFIG {
+        cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
+        hwndParent: hwnd,
+        dwFlags: flags,
+        dwCommonButtons: TDCBF_YES_BUTTON | TDCBF_NO_BUTTON,
+        pszWindowTitle: PCWSTR(title.as_ptr()),
+        Anonymous1: TASKDIALOGCONFIG_0 {
+            pszMainIcon: TD_WARNING_ICON,
+        },
+        pszMainInstruction: PCWSTR(instruction.as_ptr()),
+        pszVerificationText: PCWSTR(verify.as_ptr()),
+        ..Default::default()
+    };
+    let mut button = 0i32;
+    let mut checked = BOOL(0);
+    let shown =
+        unsafe { TaskDialogIndirect(&config, Some(&mut button), None, Some(&mut checked)).is_ok() };
+    if !shown {
+        let yes = unsafe {
+            MessageBoxW(
+                Some(hwnd),
+                &HSTRING::from(s.confirm_disable),
+                &HSTRING::from(s.confirm_title),
+                MB_YESNO | MB_ICONWARNING,
+            ) == IDYES
+        };
+        return if yes { Some(remembered) } else { None };
+    }
+    if button == IDYES.0 as i32 {
+        Some(checked.0 != 0)
+    } else {
+        None
+    }
+}
+
 fn on_disable(hwnd: HWND) {
     if !try_begin_op() {
         return;
     }
     let s = lang::get_strings();
-    let confirmed = unsafe {
-        MessageBoxW(
-            Some(hwnd),
-            &HSTRING::from(s.confirm_disable),
-            &HSTRING::from(s.confirm_title),
-            MB_YESNO | MB_ICONWARNING,
-        ) == IDYES
-    };
-    if !confirmed {
+    let Some(install_watch) = confirm_disable(hwnd, &s) else {
         OP_BUSY.store(false, Ordering::Release);
         return;
-    }
+    };
+    lang::set_watch_install_pref(install_watch);
     enable_buttons(hwnd, false);
     append_log(hwnd, s.log_ti_acquire, LOG_STEP);
     let hwnd_raw = unsafe { hwnd_to_raw(hwnd) };
@@ -1199,12 +1255,25 @@ fn on_disable(hwnd: HWND) {
                 }
                 if logic::toggle_succeeded(false, st.real_time_protection_on, st.antivirus_enabled)
                 {
-                    // Watch is optional to keep, but only record it once disable stuck
-                    // and the task query agrees. Run it as the admin, not as TI.
-                    post_log(hwnd_copy, s.log_install_watch, LOG_STEP);
-                    let _ = defender::install_watch_task();
-                    IS_WATCH_INSTALLED.store(defender::is_watch_installed(), Ordering::Relaxed);
-                    (true, s.msg_disable_ok.to_string())
+                    // The checkbox is the desired watch state. Apply it only after
+                    // disable is confirmed, and outside the TI impersonation.
+                    let want = logic::watch_after_disable(install_watch, true);
+                    if want == Some(true) {
+                        post_log(hwnd_copy, s.log_install_watch, LOG_STEP);
+                        let _ = defender::install_watch_task();
+                    } else if want == Some(false) {
+                        post_log(hwnd_copy, s.log_remove_watch, LOG_STEP);
+                        defender::stop_watchers();
+                        let _ = defender::remove_watch_task();
+                    }
+                    let now = defender::is_watch_installed();
+                    IS_WATCH_INSTALLED.store(now, Ordering::Relaxed);
+                    let matched = want.is_none_or(|wanted| logic::watch_reached(wanted, now));
+                    if matched {
+                        (true, s.msg_disable_ok.to_string())
+                    } else {
+                        (true, s.msg_disable_watch_mismatch.to_string())
+                    }
                 } else {
                     // Tamper Protection (when it can't be turned off programmatically,
                     // as on hardened Windows 11) silently reverts every change. Tell
@@ -1568,12 +1637,13 @@ fn on_more_menu(hwnd: HWND) {
             Ok(m) => m,
             Err(_) => return,
         };
-        // Mutations are gray while a toggle is in flight. Refresh and the
-        // service list stay available.
-        let action = if OP_BUSY.load(Ordering::Acquire) {
-            MF_STRING | MF_GRAYED
-        } else {
+        // Mutations wait for a real status read, and stay gray while a
+        // toggle is in flight. Refresh and the service list stay available.
+        let action = if logic::menu_actions_enabled(OP_BUSY.load(Ordering::Acquire), has_snapshot())
+        {
             MF_STRING
+        } else {
+            MF_STRING | MF_GRAYED
         };
         if primary_is_enable() {
             let _ = AppendMenuW(

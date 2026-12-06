@@ -68,6 +68,61 @@ pub fn watch_query_found(exit_ok: bool) -> bool {
     exit_ok
 }
 
+/// Stored watch choice. Missing or unrecognized text keeps the historical
+/// default: install the logon task after a successful disable.
+pub fn watch_pref_from_text(text: &str) -> bool {
+    !matches!(text.trim(), "0" | "false" | "off" | "no")
+}
+
+pub fn watch_pref_text(install: bool) -> &'static str {
+    if install {
+        "1"
+    } else {
+        "0"
+    }
+}
+
+/// After a confirmed disable, the checkbox is the desired watch state.
+/// A failed disable must not install or remove the task.
+pub fn watch_after_disable(want_installed: bool, disable_succeeded: bool) -> Option<bool> {
+    if disable_succeeded {
+        Some(want_installed)
+    } else {
+        None
+    }
+}
+
+/// More-menu changes wait until we know the machine state, and until the
+/// current operation has finished.
+pub fn menu_actions_enabled(busy: bool, has_snapshot: bool) -> bool {
+    !busy && has_snapshot
+}
+
+/// What the line under the status heading should explain.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StatusHint {
+    /// An operation already wrote a step or a result.
+    Activity,
+    /// No status has arrived yet.
+    Reading,
+    /// Real-time and antivirus disagree.
+    Partial,
+    /// The heading already says the whole state.
+    Quiet,
+}
+
+pub fn status_hint(overall: Option<&str>, activity_empty: bool) -> StatusHint {
+    if !activity_empty {
+        StatusHint::Activity
+    } else if overall.is_none() {
+        StatusHint::Reading
+    } else if overall == Some("Partial") {
+        StatusHint::Partial
+    } else {
+        StatusHint::Quiet
+    }
+}
+
 /// Overall label. "Protected" is only both real-time and antivirus.
 pub fn overall_status(realtime_on: bool, antivirus_on: bool) -> &'static str {
     if !realtime_on && !antivirus_on {
@@ -390,6 +445,38 @@ mod tests {
         assert!(watch_reached(false, false));
         assert!(watch_query_found(true));
         assert!(!watch_query_found(false));
+    }
+
+    #[test]
+    fn disable_confirmation_remembers_whether_to_install_the_watch() {
+        assert!(watch_pref_from_text(""));
+        assert!(watch_pref_from_text("1"));
+        assert!(watch_pref_from_text("yes"));
+        assert!(!watch_pref_from_text("0"));
+        assert!(!watch_pref_from_text(" false "));
+        assert!(!watch_pref_from_text("off"));
+        assert!(!watch_pref_from_text("no"));
+        assert_eq!(watch_pref_text(true), "1");
+        assert_eq!(watch_pref_text(false), "0");
+        assert_eq!(watch_after_disable(true, true), Some(true));
+        assert_eq!(watch_after_disable(false, true), Some(false));
+        assert_eq!(watch_after_disable(true, false), None);
+    }
+
+    #[test]
+    fn changes_wait_for_a_status_and_an_idle_window() {
+        assert!(!menu_actions_enabled(true, true));
+        assert!(!menu_actions_enabled(false, false));
+        assert!(menu_actions_enabled(false, true));
+    }
+
+    #[test]
+    fn the_status_line_distinguishes_loading_from_a_partial_read() {
+        assert_eq!(status_hint(None, true), StatusHint::Reading);
+        assert_eq!(status_hint(Some("Partial"), true), StatusHint::Partial);
+        assert_eq!(status_hint(Some("Protected"), true), StatusHint::Quiet);
+        assert_eq!(status_hint(Some("Disabled"), true), StatusHint::Quiet);
+        assert_eq!(status_hint(Some("Partial"), false), StatusHint::Activity);
     }
 
     #[test]
