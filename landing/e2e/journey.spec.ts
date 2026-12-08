@@ -38,6 +38,11 @@ test('download sits after the security warning and opens the latest release', as
   );
   await expect(page.getByRole('heading', { name: 'Four languages, detected automatically' })).toHaveCount(0);
   await expect(page.getByText('Follows the system language, and remembers your choice.')).toBeVisible();
+  await expect(
+    page.getByText('Chosen in the disable confirmation and remembered.'),
+  ).toBeVisible();
+  await expect(page.locator('#how')).toContainText('known defaults when none exists');
+  await expect(page.locator('#how')).not.toContainText('restores every default');
 });
 
 test('language choice survives a reload and is reachable from the keyboard', async ({ page }) => {

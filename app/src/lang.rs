@@ -47,9 +47,34 @@ fn code_lang(s: &str) -> Option<Lang> {
     }
 }
 
-fn config_path() -> PathBuf {
+fn settings_dir() -> PathBuf {
     let base = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".to_string());
-    PathBuf::from(base).join("DefenderControl").join("lang.txt")
+    PathBuf::from(base).join("DefenderControl")
+}
+
+fn config_path() -> PathBuf {
+    settings_dir().join("lang.txt")
+}
+
+fn watch_pref_path() -> PathBuf {
+    settings_dir().join("watch.txt")
+}
+
+/// Whether the next disable should install the logon watch.
+/// A missing file keeps the historical default of installing it.
+pub fn watch_install_pref() -> bool {
+    match std::fs::read_to_string(watch_pref_path()) {
+        Ok(text) => crate::logic::watch_pref_from_text(&text),
+        Err(_) => true,
+    }
+}
+
+pub fn set_watch_install_pref(install: bool) {
+    let path = watch_pref_path();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(path, crate::logic::watch_pref_text(install));
 }
 
 /// Load the persisted language override (call once at startup).
@@ -154,6 +179,10 @@ pub struct Strings {
     pub msg_backup_fail: &'static str,
     pub msg_watch_fail: &'static str,
     pub msg_wu_unconfirmed: &'static str,
+    pub confirm_watch: &'static str,
+    pub status_reading: &'static str,
+    pub status_partial_hint: &'static str,
+    pub msg_disable_watch_mismatch: &'static str,
 }
 
 fn detect_lang() -> Lang {
@@ -234,7 +263,7 @@ pub fn get_strings() -> Strings {
             btn_more: "更多",
             restore_point_desc: "Defender Control - 系统配置更改",
             msg_tamper_title: "需要先关闭篡改防护",
-            msg_tamper_body: "Windows 安全中心的「篡改防护」已开启,它会自动撤销本工具所做的更改,导致无法关闭 Defender。\n\n请打开:Windows 安全中心 → 病毒和威胁防护 → 管理设置,关闭「篡改防护」,然后重试。",
+            msg_tamper_body: "Windows 安全中心的「篡改防护」已开启，它会自动撤销本工具所做的更改，导致无法关闭 Defender。\n\n请打开 Windows 安全中心 → 病毒和威胁防护 → 管理设置，关闭「篡改防护」，然后重试。",
             btn_wu_disable: "关闭 Windows 更新",
             btn_wu_enable: "开启 Windows 更新",
             confirm_wu_disable: "确定要关闭 Windows 更新吗？\n系统将不再自动下载和安装更新，可随时重新开启。",
@@ -245,6 +274,10 @@ pub fn get_strings() -> Strings {
             msg_backup_fail: "备份失败，未改动 Defender",
             msg_watch_fail: "计划任务未改变",
             msg_wu_unconfirmed: "Windows 更新状态未变",
+            confirm_watch: "安装开机监视，防止系统重新打开 Defender",
+            status_reading: "正在读取状态",
+            status_partial_hint: "实时保护和反病毒不一致",
+            msg_disable_watch_mismatch: "已关闭，监视任务未按选择更新",
         },
         Lang::Ja => Strings {
             lang: Lang::Ja,
@@ -319,6 +352,10 @@ pub fn get_strings() -> Strings {
             msg_backup_fail: "バックアップ失敗。Defender は未変更",
             msg_watch_fail: "タスクは未変更",
             msg_wu_unconfirmed: "Windows Update は未変更",
+            confirm_watch: "ログオン時の監視を入れ、Windows が Defender を戻さないようにする",
+            status_reading: "状態を読み取っています",
+            status_partial_hint: "リアルタイム保護とウイルス対策が一致していません",
+            msg_disable_watch_mismatch: "無効化しました。監視タスクは選択どおりになりませんでした。",
         },
         Lang::Ko => Strings {
             lang: Lang::Ko,
@@ -393,6 +430,10 @@ pub fn get_strings() -> Strings {
             msg_backup_fail: "백업 실패. Defender 는 그대로",
             msg_watch_fail: "예약 작업은 그대로",
             msg_wu_unconfirmed: "Windows 업데이트는 그대로",
+            confirm_watch: "로그온 감시를 설치해 Windows가 Defender를 다시 켜지 못하게 함",
+            status_reading: "상태를 읽는 중",
+            status_partial_hint: "실시간 보호와 백신이 서로 다릅니다",
+            msg_disable_watch_mismatch: "껐습니다. 감시 작업이 선택과 다릅니다.",
         },
         _ => Strings {
             lang: Lang::En,
@@ -467,6 +508,10 @@ pub fn get_strings() -> Strings {
             msg_backup_fail: "Backup failed. Defender was not changed.",
             msg_watch_fail: "Watch task was not changed.",
             msg_wu_unconfirmed: "Windows Update state did not change.",
+            confirm_watch: "Install a logon watch so Windows cannot turn Defender back on",
+            status_reading: "Reading status",
+            status_partial_hint: "Real-time protection and antivirus do not match",
+            msg_disable_watch_mismatch: "Defender is off. The watch task did not match your choice.",
         },
     }
 }
